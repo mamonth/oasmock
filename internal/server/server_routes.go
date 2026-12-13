@@ -42,9 +42,6 @@ func (s *Server) setupRouter() {
 		r.Use(corsMiddleware.Handler)
 	}
 
-	// Request history recording middleware
-	r.Use(s.requestHistoryMiddleware)
-
 	// Verbose logging middleware
 	r.Use(s.verboseLoggingMiddleware)
 
@@ -54,9 +51,12 @@ func (s *Server) setupRouter() {
 	// Register SignalR hubs (negotiate + upgrade)
 	s.registerSignalRHubs(r)
 
-	// Register RPC gateway route if configured
+	// Register RPC gateway route if configured. RPC traffic is a sync
+	// OpenAPI-style exchange, so it is recorded exactly once by the history
+	// middleware.
 	if s.rpcHandler != nil {
-		r.Post(s.gatewayPath, s.rpcHandler.ServeHTTP)
+		rpcHandler := s.requestHistoryMiddleware(http.HandlerFunc(s.rpcHandler.ServeHTTP))
+		r.Post(s.gatewayPath, rpcHandler.ServeHTTP)
 		// Also mount each procedure's own path so a client may invoke a
 		// procedure directly at /rpc/users/123. Routing through chi populates
 		// RouteContext.URLParams from the procedure's brace pattern, so path
@@ -69,7 +69,7 @@ func (s *Server) setupRouter() {
 				continue
 			}
 			seen[rm.ChiPattern] = true
-			r.Post(rm.ChiPattern, s.rpcHandler.ServeHTTP)
+			r.Post(rm.ChiPattern, rpcHandler.ServeHTTP)
 		}
 		slog.Info("Registered RPC gateway", "path", s.gatewayPath, "procedures", len(s.rpcHandler.procedureMap))
 	}
@@ -109,6 +109,12 @@ func (s *Server) registerMockRoutes(r chi.Router) {
 
 		if s.config.Verbose {
 			slog.Info("Registering route", "method", mapping.Method, "chiPattern", mapping.ChiPattern, "fullPath", mapping.Path, "prefix", mapping.Prefix, "pattern", mapping.Pattern, "responses", mapping.Responses != nil)
+		}
+		// Sync OpenAPI routes are recorded by the history middleware. Async
+		// protocol adapters own their record (design D2), so they are left
+		// unwrapped to avoid a duplicate HTTP record.
+		if mapping.Protocol == "" {
+			handler = s.requestHistoryMiddleware(handler).ServeHTTP
 		}
 		r.Method(mapping.Method, mapping.ChiPattern, handler)
 

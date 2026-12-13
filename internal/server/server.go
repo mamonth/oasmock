@@ -165,6 +165,7 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 			s.manageStream.broadcast(env)
 		})
 		s.eventDriver = bus
+		bus.setOutboundRecorder(s.engine.recordOutbound)
 		if err := bus.registerEventSubscriptions(schemas); err != nil {
 			return nil, err
 		}

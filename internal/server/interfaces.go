@@ -45,8 +45,8 @@ type StateStore interface {
 
 // HistoryStore stores request history records.
 type HistoryStore interface {
-	// Add adds a request record to the store.
-	Add(record RequestRecord)
+	// Add adds a request record to the store and returns its assigned sequence.
+	Add(record RequestRecord) uint64
 	// GetAll returns all request records.
 	GetAll() []RequestRecord
 	// Count returns the number of records in the store.

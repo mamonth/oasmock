@@ -138,6 +138,7 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 		h.writeCompletion(sc, env.InvocationID, "channel has no message examples")
 		return
 	}
+	h.recordInbound(sc, asyncAddressWithPrefix(h.prefix, ch.Address), signalRExchangePayload(env.Arguments), body)
 	// Hold the stream open and register it (RS.SHR.4, RS.SHR.21) atomically
 	// with the snapshot write: any push that observes the registration is
 	// ordered after the snapshot, and a client that has read the snapshot is
@@ -175,6 +176,11 @@ func (h *signalRHub) handleInvocation(sc *signalRConnection, env signalREnvelope
 		h.writeCompletion(sc, env.InvocationID, "operation has no message examples")
 		return
 	}
+	address := ""
+	if op.Channel != nil {
+		address = asyncAddressWithPrefix(h.prefix, op.Channel.Address)
+	}
+	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), body)
 	sc.writer.write(encodeSignalRMessage(signalREnvelope{
 		Type:         signalRTypeCompletion,
 		InvocationID: env.InvocationID,

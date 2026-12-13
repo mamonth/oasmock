@@ -9,6 +9,11 @@ info:
     envelopes. V1 is notifications-only — filters are set at connect time via
     the events and channels query parameters and the server pushes envelopes;
     the client does not send commands on this channel.
+    Planned (P2): a future `request` envelope streaming completed
+    request-history records to subscribers (the stream analogue of
+    GET /_mock/requests), plus the SDK `on('request')` helper. Its payload
+    shape is not part of this version and will be defined in a follow-up
+    contract revision.
   version: 0.1.0
 defaultContentType: application/json
 channels:

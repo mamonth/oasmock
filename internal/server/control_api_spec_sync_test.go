@@ -133,6 +133,77 @@ func TestControlAPISpecSync_OpenAPI(t *testing.T) {
 }
 
 /*
+Scenario: The request-history OpenAPI contract matches the implementation
+Given the documented GET /requests query parameters and RequestHistoryItem schema
+When the spec-sync guard inspects api/openapi.yaml
+Then every supported filter, paging, and item field is documented with the expected shape
+
+Related spec scenarios: RS.MAPI.7, RS.MAPI.13, RS.MAPI.40, RS.MAPI.42, RS.MAPI.43, RS.MAPI.44, RS.MAPI.45, RS.MAPI.46, RS.MAPI.47, RS.MAPI.51, RS.MAPI.52
+*/
+func TestControlAPISpecSync_RequestHistoryContract(t *testing.T) {
+	t.Parallel()
+
+	doc := loadOpenAPISpec(t)
+
+	path := doc.Paths.Map()["/requests"]
+	require.NotNil(t, path, "GET /requests must be documented")
+	require.NotNil(t, path.Get, "GET /requests operation must be documented")
+
+	params := map[string]*openapi3.Parameter{}
+	for _, ref := range path.Get.Parameters {
+		require.NotNil(t, ref.Value)
+		params[ref.Value.Name] = ref.Value
+	}
+
+	wantParams := []string{
+		"path", "path_glob", "path_prefix", "method", "protocol",
+		"response_code", "body.<field>", "query.<field>",
+		"order", "from_seq", "limit", "offset", "time_from", "time_till",
+	}
+	for _, name := range wantParams {
+		require.Contains(t, params, name, "query parameter not documented: %s", name)
+		assert.Equal(t, "query", params[name].In, "parameter %s must be in query", name)
+	}
+
+	require.NotNil(t, params["order"].Schema)
+	require.NotNil(t, params["order"].Schema.Value)
+	assert.ElementsMatch(t, []any{"asc", "desc"}, params["order"].Schema.Value.Enum)
+	assert.Equal(t, "desc", params["order"].Schema.Value.Default)
+
+	require.NotNil(t, params["protocol"].Schema)
+	assert.ElementsMatch(t, []any{"http", "ws", "signalr"}, params["protocol"].Schema.Value.Enum)
+
+	require.NotNil(t, params["method"].Schema)
+	assert.Contains(t, params["method"].Schema.Value.Enum, "async")
+
+	require.NotNil(t, params["limit"].Schema)
+	require.NotNil(t, params["limit"].Schema.Value.Max)
+	require.NotNil(t, params["limit"].Schema.Value.Min)
+	assert.EqualValues(t, 1000, *params["limit"].Schema.Value.Max)
+	assert.EqualValues(t, 1, *params["limit"].Schema.Value.Min)
+	assert.EqualValues(t, 1000, params["limit"].Schema.Value.Default)
+
+	require.NotNil(t, params["from_seq"].Schema)
+	require.NotNil(t, params["from_seq"].Schema.Value.Min)
+	assert.EqualValues(t, 0, *params["from_seq"].Schema.Value.Min)
+
+	require.NotNil(t, params["offset"].Schema)
+	require.NotNil(t, params["offset"].Schema.Value.Min)
+	assert.EqualValues(t, 0, *params["offset"].Schema.Value.Min)
+
+	item := doc.Components.Schemas["RequestHistoryItem"]
+	require.NotNil(t, item, "RequestHistoryItem schema must be documented")
+	require.NotNil(t, item.Value)
+	wantProps := []string{
+		"seq", "ts", "url", "method", "protocol",
+		"direction", "resolvedPath", "responseCode", "body", "headers",
+	}
+	for _, name := range wantProps {
+		assert.Contains(t, item.Value.Properties, name, "item property not documented: %s", name)
+	}
+}
+
+/*
 Scenario: The AsyncAPI control spec envelope fields match the Go structs
 Given the manageEnvelope payload structs emitted by the code
 When the asyncapi.yaml component schemas are decoded

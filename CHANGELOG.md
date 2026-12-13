@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Consumers listable without a `channel` filter — flat union across all channels (raw ws + SignalR streams)
 
 ### Changed
+- **BREAKING** Request history (`GET /_mock/requests`) now orders by a monotonic `seq` and returns newest first by default (`order=desc`; pass `order=asc` for the previous oldest-first order). `from_seq` is an exclusive direction-aware cursor, and the new `path_glob`/`path_prefix`, `protocol`, `response_code`, `body.<field>`, and `query.<field>` filters are validated with HTTP 400 on malformed input.
+- **BREAKING** Management requests under `/_mock/*` are no longer recorded in request history; history items gain `seq`, `protocol`, `direction`, `resolvedPath`, and `responseCode`, and async HTTP exchanges are recorded once instead of twice.
 - `AddExampleRequest` refactored into an abstract `NewExampleRequestBase` plus concrete `NewExampleRequestSync`/`NewExampleRequestAsync` schemas composed through `allOf`, selected by a `oneOf` on `AddExampleRequest` — same rejection semantics, cleaner target-kind partitioning
 - The Go runtime validator for `POST /_mock/examples` is no longer hand-written: it is generated from `api/openapi.yaml` (`components.schemas.AddExampleRequest`) by `gen-control-schema`, keeping the OpenAPI document the single source of truth (regenerate with `make generate`, freshness enforced in CI)
 - Each RPC procedure's own path is now mounted as a route, so a procedure may

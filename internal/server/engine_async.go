@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mamonth/oasmock/internal/asyncapi"
 	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/loader"
 	"github.com/mamonth/oasmock/internal/runtime"
@@ -169,15 +170,26 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 	for k, v := range in.Headers {
 		headers.Set(k, v)
 	}
+	protocol := in.Protocol
+	if protocol == "" {
+		protocol = asyncapi.ProtocolHTTP
+	}
+	resolvedPath := in.ResolvedPath
+	if resolvedPath == "" {
+		resolvedPath = address
+	}
 	now := time.Now()
 	record := RequestRecord{
-		ID:        fmt.Sprintf("%d", now.UnixNano()),
-		Timestamp: now,
-		Method:    "async",
-		Path:      address,
-		Query:     "",
-		Headers:   headers,
-		Body:      in.Payload,
+		ID:           fmt.Sprintf("%d", now.UnixNano()),
+		Timestamp:    now,
+		Method:       "async",
+		Path:         address,
+		Protocol:     protocol,
+		Direction:    "in",
+		ResolvedPath: resolvedPath,
+		Query:        "",
+		Headers:      headers,
+		Body:         in.Payload,
 		Response: &ResponseRecord{
 			StatusCode: status,
 			Headers:    http.Header{},
@@ -186,6 +198,23 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 		},
 	}
 	e.historyStore.Add(record)
+}
+
+// recordOutbound records a server-initiated push delivered to a consumer
+// transport with direction="out" (RS.ATM.20).
+func (e *exampleEngine) recordOutbound(protocol, address string, payload []byte) {
+	now := time.Now()
+	e.historyStore.Add(RequestRecord{
+		ID:           fmt.Sprintf("%d", now.UnixNano()),
+		Timestamp:    now,
+		Method:       "async",
+		Path:         address,
+		Protocol:     protocol,
+		Direction:    "out",
+		ResolvedPath: address,
+		Headers:      http.Header{},
+		Body:         payload,
+	})
 }
 
 // newStateSource builds a runtime state source for a schema namespace.

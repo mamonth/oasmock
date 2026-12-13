@@ -180,9 +180,11 @@ func (m *MockHistoryStore) EXPECT() *MockHistoryStoreMockRecorder {
 }
 
 // Add mocks base method.
-func (m *MockHistoryStore) Add(record server.RequestRecord) {
+func (m *MockHistoryStore) Add(record server.RequestRecord) uint64 {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "Add", record)
+	ret := m.ctrl.Call(m, "Add", record)
+	ret0, _ := ret[0].(uint64)
+	return ret0
 }
 
 // Add indicates an expected call of Add.

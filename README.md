@@ -129,7 +129,7 @@ Expressions can appear in extension keys, values, and response bodies. Full refe
 
 The server exposes a control HTTP API under the `/_mock` prefix. Full schema: [api/openapi.yaml](./api/openapi.yaml). The asynchronous control surface (the management WebSocket stream `/_mock/stream` and its envelopes) is described in [api/asyncapi.yaml](./api/asyncapi.yaml). Both specs are kept in sync with the implementation by contract tests in `internal/server/control_api_spec_sync_test.go`.
 
-- `GET /_mock/requests` — request history (filterable by path, method, time range, pagination)
+- `GET /_mock/requests` — request history ordered by monotonic `seq` (newest first by default, `order=asc|desc`), with `from_seq` cursor paging and `offset`/`limit`; filters: exact `path`, `path_glob` (`*` crosses `/`), `path_prefix`, `method` (HTTP verb or `async`), `protocol` (`http`/`ws`/`signalr`), `response_code`, `body.<field>` (JSON dotted or form literal), `query.<field>`, and inclusive `time_from`/`time_till`. Items include `seq`, `protocol`, `direction`, `resolvedPath`, and `responseCode`; management calls under `/_mock/*` are not recorded
 - `POST /_mock/examples` — add a dynamic example to an existing route
   - sync (OpenAPI) targets use `path`; AsyncAPI targets use `channel` with optional `match`/`interval`/`delay` mirroring `x-mock-match`/`x-mock-interval`/`x-mock-delay` for live event-driven or recurring delivery
 - `DELETE /_mock/examples/{exampleId}` — remove a dynamic example and cancel any recurring interval delivery

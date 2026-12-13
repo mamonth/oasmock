@@ -17,6 +17,12 @@ type InboundMessage struct {
 	PathParams map[string]string
 	// ConnectionID identifies the ws consumer connection.
 	ConnectionID string
+	// Protocol is the transport that carried the message ("http", "ws" or
+	// "signalr"). It is set by the protocol adapter that owns the exchange.
+	Protocol string
+	// ResolvedPath is the concrete request path with path parameters
+	// substituted. It is recorded alongside the route pattern kept in Path.
+	ResolvedPath string
 }
 
 // MessageHandler renders an AsyncAPI message example for a route through the
