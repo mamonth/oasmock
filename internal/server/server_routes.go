@@ -146,9 +146,3 @@ func (s *Server) registerManagementRoutes(r chi.Router) {
 	r.Delete("/_mock/async/consumers/{connectionId}", s.handleAsyncDisconnect)
 	r.Get("/_mock/stream", s.handleManageStream)
 }
-
-// buildRequestSource constructs the runtime request data source from an
-// inbound HTTP request. When callBody is non-nil it is used verbatim (the RPC
-// gateway passes the decoded call body); otherwise the request body is read,
-// parsed as JSON when possible, and restored for downstream handlers.
-// Start starts the HTTP server, returning once the server is serving.

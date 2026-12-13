@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 func filterRecords(records []RequestRecord, query url.Values) []RequestRecord {
@@ -71,31 +72,61 @@ func paginateRecords(records []RequestRecord, offset, limit int) []RequestRecord
 func recordsToAPIResponse(records []RequestRecord) []map[string]any {
 	items := make([]map[string]any, len(records))
 	for i, rec := range records {
-		var body any
-		if len(rec.Body) > 0 {
-			// Try to unmarshal as JSON, else keep as string
-			var jsonBody any
-			if err := json.Unmarshal(rec.Body, &jsonBody); err == nil {
-				body = jsonBody
-			} else {
-				body = string(rec.Body)
-			}
-		}
 		headers := make(map[string]string)
 		for k, v := range rec.Headers {
 			if len(v) > 0 {
 				headers[k] = v[0]
 			}
 		}
-		items[i] = map[string]any{
+		item := map[string]any{
 			"ts":      rec.Timestamp.UnixMilli(),
 			"url":     rec.Path + "?" + rec.Query,
 			"method":  rec.Method,
-			"body":    body,
+			"body":    parsedHistoryBody(rec),
 			"headers": headers,
 		}
+		if len(rec.Body) > 0 {
+			item["rawBody"] = string(rec.Body)
+		}
+		items[i] = item
 	}
 	return items
+}
+
+// parsedHistoryBody returns the parsed request body for a record, preferring the
+// typed parse captured during request handling and falling back to a read-time
+// parse for records that never reached the mock handler.
+func parsedHistoryBody(rec RequestRecord) any {
+	if rec.ParsedBody != nil {
+		return rec.ParsedBody
+	}
+	if len(rec.Body) == 0 {
+		return nil
+	}
+	if isFormURLEncoded(headerValue(rec.Headers, "Content-Type")) {
+		if values := parseFormValues(rec.Body); values != nil {
+			return values
+		}
+	}
+	var jsonBody any
+	if err := json.Unmarshal(rec.Body, &jsonBody); err == nil {
+		return jsonBody
+	}
+	return string(rec.Body)
+}
+
+// headerValue returns the first value of a header, matching the name
+// case-insensitively even when the map key was not canonicalized.
+func headerValue(headers http.Header, name string) string {
+	if value := headers.Get(name); value != "" {
+		return value
+	}
+	for key, values := range headers {
+		if strings.EqualFold(key, name) && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
 }
 
 // maxRequestsPage is the upper bound for GET /_mock/requests pagination
