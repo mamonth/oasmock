@@ -26,6 +26,8 @@ type RouteMapping struct {
 	Protocol string         // "http" | "ws"
 	Action   string         // "send" | "receive" | "" (OpenAPI default)
 	Messages []*MessageSpec // AsyncAPI-backed message specs
+	// WSKeepalive carries per-channel WebSocket keepalive overrides.
+	WSKeepalive *asyncapi.WSKeepalive
 }
 
 // MessageSpec is a protocol-neutral message source for AsyncAPI routes,
@@ -137,10 +139,11 @@ func asyncRoute(ch *asyncapi.Channel, prefix, protocol string, op *asyncapi.Oper
 	fullAddress := applyAddressPrefix(prefix, address)
 
 	rm := RouteMapping{
-		Prefix:   prefix,
-		Protocol: protocol,
-		Action:   string(op.Action),
-		Messages: messageSpecs(op),
+		Prefix:      prefix,
+		Protocol:    protocol,
+		Action:      string(op.Action),
+		Messages:    messageSpecs(op),
+		WSKeepalive: ch.WSKeepalive,
 	}
 
 	switch protocol {

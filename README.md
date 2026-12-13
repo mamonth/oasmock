@@ -169,6 +169,13 @@ oasmock --from api.yaml \
 
 The HTTPS listener is optional and shares routes, state, history, `wss://` channels and SignalR hubs with the plain HTTP listener. See [docs/cli.md](./docs/cli.md) for every TLS flag/environment/config option and [docs/docker.md](./docs/docker.md) for mounting certificates in Docker.
 
+```bash
+# Keep raw WebSocket clients that only ping connected past the 60s idle boundary
+oasmock --from api.yaml --ws-read-idle 60s --ws-read-idle-extension 5s
+```
+
+The WebSocket idle deadline is refreshed by any inbound frame, including ping/pong control frames, and can be tuned globally or per AsyncAPI channel. See [docs/cli.md](./docs/cli.md#websocket-keepalive) for the `--ws-*` options and `x-ws-*` channel extensions.
+
 ## Development
 
 ### Building

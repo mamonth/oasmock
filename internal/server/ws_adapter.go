@@ -24,8 +24,100 @@ var wsUpgrader = websocket.Upgrader{
 // wsReadIdleBounds is how long a consumer may go without sending any frame
 // before the connection is considered dead and the read loop exits. It bounds
 // the lifetime of silently-dead peers so their goroutines and registrations
-// are not leaked.
+// are not leaked. It remains the default for raw ws channels and the fixed
+// bound for SignalR and the management stream.
 const wsReadIdleBounds = 60 * time.Second
+
+// wsKeepaliveSettings is the resolved, concrete keepalive policy for one
+// connection. It is derived from the built-in defaults, overlaid with the
+// global configuration and then with per-channel overrides.
+type wsKeepaliveSettings struct {
+	readIdle          time.Duration
+	readIdleExtension time.Duration
+	pingInterval      time.Duration
+	writeExtendsRead  bool
+}
+
+// deadline returns the effective idle deadline (idle plus extension). A value
+// of zero means idle reaping is disabled for the connection.
+func (s wsKeepaliveSettings) deadline() time.Duration {
+	if s.readIdle <= 0 {
+		return 0
+	}
+	return s.readIdle + s.readIdleExtension
+}
+
+// resolveWSKeepalive overlays the global and per-channel keepalive settings on
+// top of the built-in defaults (60s idle, no extension, no server ping, no
+// write-triggered extension).
+func resolveWSKeepalive(global, channel *asyncapi.WSKeepalive) wsKeepaliveSettings {
+	s := wsKeepaliveSettings{readIdle: wsReadIdleBounds}
+	applyWSKeepalive(&s, global)
+	applyWSKeepalive(&s, channel)
+	return s
+}
+
+// applyWSKeepalive overlays the non-nil fields of one override set.
+func applyWSKeepalive(s *wsKeepaliveSettings, o *asyncapi.WSKeepalive) {
+	if o == nil {
+		return
+	}
+	if o.ReadIdle != nil {
+		s.readIdle = *o.ReadIdle
+	}
+	if o.ReadIdleExtension != nil {
+		s.readIdleExtension = *o.ReadIdleExtension
+	}
+	if o.PingInterval != nil {
+		s.pingInterval = *o.PingInterval
+	}
+	if o.WriteExtendsRead != nil {
+		s.writeExtendsRead = *o.WriteExtendsRead
+	}
+}
+
+// armWSKeepalive installs the ping/pong handlers that refresh the read
+// deadline and sets the initial deadline. When effective is zero the deadline
+// and handlers are left at their defaults (the default ping handler still
+// answers pings with pongs). Pongs are written with WriteControl, which
+// gorilla permits concurrently with data writes.
+func armWSKeepalive(conn *websocket.Conn, wr *wsWriter, effective time.Duration, writeExtendsRead bool) {
+	if effective <= 0 {
+		return
+	}
+	refresh := func() { _ = conn.SetReadDeadline(time.Now().Add(effective)) }
+	conn.SetPingHandler(func(appData string) error {
+		refresh()
+		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(wsWriteDeadline))
+	})
+	conn.SetPongHandler(func(string) error {
+		refresh()
+		return nil
+	})
+	if writeExtendsRead && wr != nil {
+		wr.touch = refresh
+	}
+	refresh()
+}
+
+// serveRawPings sends a WebSocket ping on the given interval until stop closes.
+// Pings are control frames, so they go through WriteControl (concurrency-safe
+// with data writes) rather than the serialized data writer.
+func serveRawPings(conn *websocket.Conn, interval time.Duration, stop <-chan struct{}) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteDeadline))
+		}
+	}
+}
 
 // wsWriter serializes writes to a WebSocket connection. gorilla/websocket
 // permits a single writer goroutine; management pushes, event delivery and
@@ -33,6 +125,10 @@ const wsReadIdleBounds = 60 * time.Second
 type wsWriter struct {
 	mu   sync.Mutex
 	conn *websocket.Conn
+	// touch, when set, refreshes the connection's read deadline after a
+	// successful write (the optional write-triggered idle extension). It is
+	// assigned before the connection becomes reachable through the registry.
+	touch func()
 }
 
 // newWSWriter wraps a connection so every write goes through its mutex.
@@ -60,7 +156,9 @@ func (w *wsWriter) writeFrameLocked(messageType int, data []byte) {
 		return
 	}
 	_ = w.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
-	_ = w.conn.WriteMessage(messageType, data)
+	if err := w.conn.WriteMessage(messageType, data); err == nil && w.touch != nil {
+		w.touch()
+	}
 }
 
 // writeFrameAfter runs update while holding the connection's write mutex,
@@ -248,10 +346,13 @@ type builtInHooks struct {
 type wsProtocolAdapter struct {
 	registry *connectionRegistry
 	hooks    builtInHooks
+	// keepalive holds the global raw ws keepalive defaults, overlaid with
+	// per-channel overrides from the route mapping.
+	keepalive *asyncapi.WSKeepalive
 }
 
-func newWSProtocolAdapter() *wsProtocolAdapter {
-	return &wsProtocolAdapter{registry: newConnectionRegistry()}
+func newWSProtocolAdapter(keepalive *asyncapi.WSKeepalive) *wsProtocolAdapter {
+	return &wsProtocolAdapter{registry: newConnectionRegistry(), keepalive: keepalive}
 }
 
 // Protocol implements ProtocolAdapter.
@@ -270,7 +371,11 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 			return
 		}
 		wr := newWSWriter(conn)
+		defer wr.close()
 		channel := mapping.Path
+		settings := resolveWSKeepalive(a.keepalive, mapping.WSKeepalive)
+		effective := settings.deadline()
+		armWSKeepalive(conn, wr, effective, settings.writeExtendsRead)
 		id := a.registry.register(channel, "", wr, r.URL.Query(), lowerHeaderKeys(r.Header))
 		defer a.registry.unregister(id)
 
@@ -298,19 +403,23 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 			}
 		}
 
+		// Optional server-initiated ping keeps responsive peers alive (WSK.6-7).
+		stopPings := make(chan struct{})
+		defer close(stopPings)
+		go serveRawPings(conn, settings.pingInterval, stopPings)
+
 		// Read loop: send-operation acceptance + reply (RS.ASP.6, RS.ASP.9).
-		// The read deadline bails out of a silently-dead peer so the read-loop
-		// goroutine and the connection registration are not leaked.
-		_ = conn.SetReadDeadline(time.Now().Add(wsReadIdleBounds))
+		// The read deadline (armed above) bails out of a silently-dead peer so
+		// the read-loop goroutine and the connection registration are not
+		// leaked. Every inbound frame, including control frames consumed by
+		// gorilla, refreshes it.
 		for {
-			messageType, payload, rerr := conn.ReadMessage()
+			_, payload, rerr := conn.ReadMessage()
 			if rerr != nil {
 				break
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(wsReadIdleBounds))
-			if messageType == websocket.PingMessage {
-				wr.writeMessage(websocket.PongMessage, payload)
-				continue
+			if effective > 0 {
+				_ = conn.SetReadDeadline(time.Now().Add(effective))
 			}
 			in := InboundMessage{
 				Payload:      payload,

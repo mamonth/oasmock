@@ -35,6 +35,10 @@ type Config struct {
 	HistorySize      int
 	EnableControlAPI bool
 	TLS              *TLSConfig
+	// WSKeepalive holds the global raw WebSocket keepalive defaults
+	// (idle, extension, server ping, write-triggered extension). Nil uses the
+	// built-in defaults.
+	WSKeepalive *asyncapi.WSKeepalive
 }
 
 // Server represents the mock HTTP server.
@@ -147,7 +151,7 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 		registry:         registry,
 		engine:           newExampleEngine(config, deps, registry),
 		rpcMappings:      rpcMappings,
-		protocolAdapters: defaultProtocolAdapters(),
+		protocolAdapters: defaultProtocolAdapters(config),
 	}
 	s.hubMgr = newHubManager(s.engine, s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter), schemas)
 	s.manageStream = newManageStream(config.Verbose)

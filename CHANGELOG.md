@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Configurable raw WebSocket keepalive: the idle read deadline is now refreshed by every inbound frame, including control ping/pong frames, so clients that only ping (for example Binance private streams) stay connected. New options `--ws-read-idle`/`OASMOCK_WS_READ_IDLE`/`ws_read_idle` (default `60s`, `0s` disables), `--ws-read-idle-extension`, `--ws-ping-interval`, and `--ws-write-extends-read`, plus per-channel `x-ws-*` overrides. SignalR and the management stream keep their existing behavior.
 - Optional HTTPS listener served alongside plain HTTP, configured with `--tls-cert`, `--tls-key`, `--tls-port` (default `8443`), `OASMOCK_TLS_*` environment variables, or flat `tls_cert`/`tls_key`/`tls_port` config keys; both listeners share routes, state, history, `wss://` channels and SignalR hubs, and TLS 1.3 is negotiated when available (TLS 1.2 minimum). TLS certificate/key loading failures exit with the new code `5`.
 - Protocol-neutral async management prefix `/_mock/async/{push,consumers,disconnect}`
 - Spectral-based CI validation for both management API specs (`api/openapi.yaml` sync REST + `api/asyncapi.yaml` async stream)

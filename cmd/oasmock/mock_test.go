@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -660,6 +661,152 @@ func unsetTLSEnv(t *testing.T) {
 				return
 			}
 			_ = os.Unsetenv(key)
+		})
+	}
+}
+
+// newWSFlagCmd registers the WebSocket keepalive flags and binds them to viper
+// the same way init() does, for resolveWSKeepaliveOptions tests.
+func newWSFlagCmd() *cobra.Command {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("ws-read-idle", "60s", "")
+	cmd.Flags().String("ws-read-idle-extension", "0s", "")
+	cmd.Flags().String("ws-ping-interval", "0s", "")
+	cmd.Flags().Bool("ws-write-extends-read", false, "")
+	_ = viper.BindPFlag("ws_read_idle", cmd.Flags().Lookup("ws-read-idle"))
+	_ = viper.BindPFlag("ws_read_idle_extension", cmd.Flags().Lookup("ws-read-idle-extension"))
+	_ = viper.BindPFlag("ws_ping_interval", cmd.Flags().Lookup("ws-ping-interval"))
+	_ = viper.BindPFlag("ws_write_extends_read", cmd.Flags().Lookup("ws-write-extends-read"))
+	return cmd
+}
+
+/*
+Scenario: WebSocket keepalive defaults
+Given no WebSocket keepalive options are provided
+When the keepalive configuration is resolved
+Then it uses a 60s idle, no extension, no server ping, and no write-triggered extension, and maps into server config
+
+Related spec scenarios: RS.CLI.45
+*/
+func TestResolveWSKeepaliveOptions_Defaults(t *testing.T) {
+	viper.Reset()
+	newWSFlagCmd()
+
+	kp, err := resolveWSKeepaliveOptions()
+	require.NoError(t, err)
+	require.NotNil(t, kp)
+	assert.Equal(t, 60*time.Second, *kp.ReadIdle)
+	assert.Equal(t, time.Duration(0), *kp.ReadIdleExtension)
+	assert.Equal(t, time.Duration(0), *kp.PingInterval)
+	assert.False(t, *kp.WriteExtendsRead)
+
+	srvCfg := mockConfig{wsKeepalive: kp}.serverConfig()
+	assert.Same(t, kp, srvCfg.WSKeepalive, "resolved keepalive must be mapped into server.Config")
+}
+
+/*
+Scenario: Custom WebSocket keepalive options
+Given explicit WebSocket keepalive flag values
+When the keepalive configuration is resolved
+Then the server uses those values
+
+Related spec scenarios: RS.CLI.46
+*/
+func TestResolveWSKeepaliveOptions_FlagValues(t *testing.T) {
+	viper.Reset()
+	cmd := newWSFlagCmd()
+	require.NoError(t, cmd.Flags().Set("ws-read-idle", "90s"))
+	require.NoError(t, cmd.Flags().Set("ws-read-idle-extension", "5s"))
+	require.NoError(t, cmd.Flags().Set("ws-ping-interval", "30s"))
+	require.NoError(t, cmd.Flags().Set("ws-write-extends-read", "true"))
+
+	kp, err := resolveWSKeepaliveOptions()
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Second, *kp.ReadIdle)
+	assert.Equal(t, 5*time.Second, *kp.ReadIdleExtension)
+	assert.Equal(t, 30*time.Second, *kp.PingInterval)
+	assert.True(t, *kp.WriteExtendsRead)
+}
+
+/*
+Scenario: WebSocket keepalive from configuration file
+Given .oasmock.yaml containing WebSocket keepalive keys
+When the keepalive configuration is resolved without overriding flags
+Then the server uses the configuration-file values
+
+Related spec scenarios: RS.CLI.47
+*/
+func TestResolveWSKeepaliveOptions_ConfigFile(t *testing.T) {
+	viper.Reset()
+	viper.SetConfigType("yaml")
+	require.NoError(t, viper.ReadConfig(bytes.NewBufferString(
+		"ws_read_idle: 90s\nws_read_idle_extension: 5s\nws_ping_interval: 30s\nws_write_extends_read: true\n",
+	)))
+	newWSFlagCmd()
+
+	kp, err := resolveWSKeepaliveOptions()
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Second, *kp.ReadIdle)
+	assert.Equal(t, 5*time.Second, *kp.ReadIdleExtension)
+	assert.Equal(t, 30*time.Second, *kp.PingInterval)
+	assert.True(t, *kp.WriteExtendsRead)
+}
+
+/*
+Scenario: Environment overrides configuration and flag overrides environment
+Given a WebSocket keepalive value defined in the configuration file, the environment, and a flag
+When the keepalive configuration is resolved
+Then the environment overrides the configuration file and the flag overrides the environment
+
+Related spec scenarios: RS.CLI.48
+*/
+func TestResolveWSKeepaliveOptions_EnvAndFlagPrecedence(t *testing.T) {
+	viper.Reset()
+	viper.SetEnvPrefix("OASMOCK")
+	viper.AutomaticEnv()
+	viper.SetConfigType("yaml")
+	require.NoError(t, viper.ReadConfig(bytes.NewBufferString("ws_read_idle: 60s\n")))
+	t.Setenv("OASMOCK_WS_READ_IDLE", "90s")
+	cmd := newWSFlagCmd()
+
+	kp, err := resolveWSKeepaliveOptions()
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Second, *kp.ReadIdle, "environment must override the configuration file")
+
+	require.NoError(t, cmd.Flags().Set("ws-read-idle", "120s"))
+	kp, err = resolveWSKeepaliveOptions()
+	require.NoError(t, err)
+	assert.Equal(t, 120*time.Second, *kp.ReadIdle, "flag must override the environment")
+}
+
+/*
+Scenario: Invalid WebSocket keepalive durations are rejected
+Given a WebSocket keepalive duration that is unparseable, a bare number, or negative
+When the keepalive configuration is resolved
+Then it returns a validation error before the server starts
+
+Related spec scenarios: RS.CLI.49, RS.CLI.50, RS.CLI.51
+*/
+func TestResolveWSKeepaliveOptions_InvalidDurations(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{name: "unparseable", value: "abc"},
+		{name: "bare number", value: "90"},
+		{name: "negative", value: "-5s"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			cmd := newWSFlagCmd()
+			require.NoError(t, cmd.Flags().Set("ws-read-idle", tc.value))
+
+			_, err := resolveWSKeepaliveOptions()
+			require.Error(t, err)
+			cliErr, ok := err.(*cliError)
+			require.True(t, ok, "expected cliError")
+			assert.Equal(t, 2, cliErr.code)
 		})
 	}
 }
