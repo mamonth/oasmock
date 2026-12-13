@@ -3,6 +3,7 @@ package asyncapi
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -305,4 +306,145 @@ operations:
 	examples := doc.Channels[0].Messages[0].Examples
 	require.Len(t, examples, 1)
 	assert.Contains(t, examples[0].Extensions, "x-mock-once")
+}
+
+const channelKeepaliveDoc = `asyncapi: 3.0.0
+info:
+  title: Keepalive
+  version: 1.0.0
+channels:
+  socket:
+    address: /socket
+    x-ws-read-idle: 90s
+    x-ws-read-idle-extension: 5s
+    x-ws-ping-interval: 30s
+    x-ws-write-extends-read: true
+    bindings:
+      ws:
+        method: GET
+    messages:
+      msg:
+        payload:
+          ok: true
+operations:
+  receiveSocket:
+    action: receive
+    channel:
+      $ref: '#/channels/socket'
+`
+
+/*
+Scenario: Capturing channel-level WebSocket keepalive extensions
+Given an AsyncAPI channel declaring x-ws-* keepalive extensions
+When Parse is called
+Then the neutral channel exposes each keepalive override
+
+Related spec scenarios: RS.WSK.10
+*/
+func TestParse_ChannelKeepaliveExtensions(t *testing.T) {
+	t.Parallel()
+
+	doc, err := Parse([]byte(channelKeepaliveDoc))
+	require.NoError(t, err)
+	ch := doc.Channel("socket")
+	require.NotNil(t, ch)
+	require.NotNil(t, ch.WSKeepalive)
+	require.NotNil(t, ch.WSKeepalive.ReadIdle)
+	require.NotNil(t, ch.WSKeepalive.ReadIdleExtension)
+	require.NotNil(t, ch.WSKeepalive.PingInterval)
+	require.NotNil(t, ch.WSKeepalive.WriteExtendsRead)
+	assert.Equal(t, 90*time.Second, *ch.WSKeepalive.ReadIdle)
+	assert.Equal(t, 5*time.Second, *ch.WSKeepalive.ReadIdleExtension)
+	assert.Equal(t, 30*time.Second, *ch.WSKeepalive.PingInterval)
+	assert.True(t, *ch.WSKeepalive.WriteExtendsRead)
+}
+
+/*
+Scenario: Preserving explicit zero keepalive overrides
+Given an AsyncAPI channel declaring x-ws-read-idle: 0s and x-ws-write-extends-read: false
+When Parse is called
+Then the neutral channel keeps explicit zero values instead of treating them as unset
+
+Related spec scenarios: RS.WSK.11
+*/
+func TestParse_ChannelKeepaliveExplicitZero(t *testing.T) {
+	t.Parallel()
+
+	data := []byte(`asyncapi: 3.0.0
+info:
+  title: Keepalive Zero
+  version: 1.0.0
+channels:
+  socket:
+    address: /socket
+    x-ws-read-idle: 0s
+    x-ws-write-extends-read: false
+    bindings:
+      ws:
+        method: GET
+    messages:
+      msg:
+        payload: {}
+operations:
+  receiveSocket:
+    action: receive
+    channel:
+      $ref: '#/channels/socket'
+`)
+	doc, err := Parse(data)
+	require.NoError(t, err)
+	ch := doc.Channel("socket")
+	require.NotNil(t, ch)
+	require.NotNil(t, ch.WSKeepalive)
+	require.NotNil(t, ch.WSKeepalive.ReadIdle)
+	require.NotNil(t, ch.WSKeepalive.WriteExtendsRead)
+	assert.Equal(t, time.Duration(0), *ch.WSKeepalive.ReadIdle)
+	assert.False(t, *ch.WSKeepalive.WriteExtendsRead)
+}
+
+/*
+Scenario: Rejecting invalid channel keepalive extensions
+Given an AsyncAPI channel with an invalid x-ws-* extension value
+When Parse is called
+Then parsing fails and reports the invalid channel extension
+
+Related spec scenarios: RS.WSK.12
+*/
+func TestParse_ChannelKeepaliveInvalid(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"unparseable duration": "x-ws-read-idle: abc",
+		"negative duration":    "x-ws-read-idle: -5s",
+		"non-string duration":  "x-ws-read-idle: 90",
+		"invalid boolean":      "x-ws-write-extends-read: maybe",
+	}
+	for name, ext := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := []byte(`asyncapi: 3.0.0
+info:
+  title: Keepalive Invalid
+  version: 1.0.0
+channels:
+  socket:
+    address: /socket
+    ` + ext + `
+    bindings:
+      ws:
+        method: GET
+    messages:
+      msg:
+        payload: {}
+operations:
+  receiveSocket:
+    action: receive
+    channel:
+      $ref: '#/channels/socket'
+`)
+			_, err := Parse(data)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "channel \"socket\"")
+		})
+	}
 }

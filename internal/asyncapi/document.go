@@ -6,6 +6,8 @@
 // parser later only changes this package and the go.mod replace directive.
 package asyncapi
 
+import "time"
+
 // Action is the operation action type.
 type Action string
 
@@ -75,7 +77,26 @@ type Channel struct {
 	Messages []*Message
 	// Bindings carries the channel-level protocol bindings.
 	Bindings Bindings
+	// WSKeepalive carries per-channel WebSocket keepalive overrides declared
+	// through x-ws-* extensions. Nil when the channel declares none.
+	WSKeepalive *WSKeepalive
 }
+
+// WSKeepalive holds optional WebSocket keepalive overrides. A nil field is
+// inherited from the global configuration; a non-nil pointer is an explicit
+// value (including an explicit zero such as 0s to disable a knob).
+type WSKeepalive struct {
+	ReadIdle          *time.Duration
+	ReadIdleExtension *time.Duration
+	PingInterval      *time.Duration
+	WriteExtendsRead  *bool
+}
+
+// DefaultWSReadIdle is the built-in idle read deadline for raw WebSocket
+// channels, used when neither global configuration nor a channel override sets
+// a value. It is the single source of truth for the default across the CLI and
+// the server.
+const DefaultWSReadIdle = 60 * time.Second
 
 // Parameter is a channel address parameter.
 type Parameter struct {

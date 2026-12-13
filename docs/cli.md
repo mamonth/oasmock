@@ -25,6 +25,10 @@ oasmock [options]
 | `--tls-cert`       | string    | `''`               | Path to the PEM TLS certificate. Requires `--tls-key`.                    |
 | `--tls-key`        | string    | `''`               | Path to the PEM TLS private key. Requires `--tls-cert`.                   |
 | `--tls-port`       | number    | `8443`             | Port for the additional HTTPS listener. `0` binds an OS-assigned port.    |
+| `--ws-read-idle`   | duration  | `60s`              | Idle read deadline for raw WebSocket channels. `0s` disables idle reaping. |
+| `--ws-read-idle-extension` | duration | `0s`         | Extra grace added to the raw WebSocket idle deadline (clears the ping boundary). |
+| `--ws-ping-interval` | duration | `0s`              | Server-initiated WebSocket ping interval for raw channels. `0s` disables.  |
+| `--ws-write-extends-read` | boolean | `false`    | Refresh the raw WebSocket read deadline on every server write.            |
 | `--version`, `-v`  | boolean   | `false`            | Show version information and exit.                                       |
 | `--help`, `-h`     | boolean   | `false`            | Show global help and exit.                                               |
 
@@ -42,6 +46,10 @@ All values are overridable by their CLI option counterparts.
 | `OASMOCK_TLS_CERT`       | Path to the PEM TLS certificate.    |
 | `OASMOCK_TLS_KEY`        | Path to the PEM TLS private key.    |
 | `OASMOCK_TLS_PORT`       | Port for the HTTPS listener.        |
+| `OASMOCK_WS_READ_IDLE`   | Raw WebSocket idle read deadline (duration). |
+| `OASMOCK_WS_READ_IDLE_EXTENSION` | Extra grace for the raw WebSocket idle deadline (duration). |
+| `OASMOCK_WS_PING_INTERVAL` | Server-initiated WebSocket ping interval (duration). |
+| `OASMOCK_WS_WRITE_EXTENDS_READ` | Refresh the read deadline on server writes (boolean). |
 
 ### Configuration File
 
@@ -67,6 +75,10 @@ The CLI can read configuration from a `.oasmock.yaml` file in the current workin
 | `tls_cert`        | string              | Path to the PEM TLS certificate.                                         |
 | `tls_key`         | string              | Path to the PEM TLS private key.                                        |
 | `tls_port`        | number              | Port for the additional HTTPS listener (default `8443`).                 |
+| `ws_read_idle`    | duration            | Raw WebSocket idle read deadline (default `60s`; `0s` disables reaping). |
+| `ws_read_idle_extension` | duration     | Extra grace added to the idle deadline (default `0s`).                   |
+| `ws_ping_interval` | duration           | Server-initiated WebSocket ping interval (default `0s`, disabled).       |
+| `ws_write_extends_read` | boolean       | Refresh the read deadline on server writes (default `false`).            |
 
 **Schema types:** each `--from`/`schemas` entry may reference an OpenAPI (`openapi:` root key) or AsyncAPI (`asyncapi:` root key, 3.0.0/3.1.0) file. Spec type is detected automatically from the root version key — no flags change. Mixed OpenAPI + AsyncAPI sources can be served together.
 
@@ -128,6 +140,36 @@ oasmock --from api.yaml
 ```
 
 TLS is enabled only when both `tls_cert`/`OASMOCK_TLS_CERT`/`--tls-cert` and the matching key are provided. Supplying only one, or setting a TLS port without the pair, is an error. The certificate and key must be a matching PEM pair; they are loaded before the listener starts. TLS 1.2 and TLS 1.3 are accepted, with TLS 1.3 negotiated when the client supports it.
+
+### WebSocket keepalive
+
+Raw AsyncAPI WebSocket channels use an idle read deadline so silently-dead peers are eventually reaped. Every inbound frame — including WebSocket control ping/pong frames — refreshes the deadline. SignalR sessions and the management `/_mock/stream` are not affected by these options.
+
+- `ws_read_idle` (default `60s`) is the idle window. Set it to `0s` to disable reaping entirely.
+- `ws_read_idle_extension` (default `0s`) adds grace to the effective deadline (`idle + extension`). Use it when a client pings at exactly the idle interval: for example, a client pinging every 60 seconds with `ws_read_idle: 60s` should set `ws_read_idle_extension: 5s` (or use a larger idle such as `90s`).
+- `ws_ping_interval` (default `0s`, disabled) makes the server send its own WebSocket pings; a client pong refreshes the deadline. Useful for passive consumers that never initiate traffic.
+- `ws_write_extends_read` (default `false`) refreshes the deadline on every server write. It keeps pure listeners connected while the server pushes data, but it can mask a dead reader, so it is opt-in.
+
+All durations must be Go duration strings such as `90s` or `5m`; a bare number, an unparseable value, or a negative value is rejected before the server starts (exit code `2`).
+
+Per-channel overrides are declared on an AsyncAPI channel with the extensions `x-ws-read-idle`, `x-ws-read-idle-extension`, `x-ws-ping-interval`, and `x-ws-write-extends-read`; a channel value overrides the global one (and `x-ws-read-idle: 0s` disables reaping for that channel only).
+
+```yaml
+channels:
+  prices:
+    address: /prices
+    x-ws-read-idle: 90s
+    x-ws-read-idle-extension: 5s
+    x-ws-ping-interval: 30s
+    bindings:
+      ws:
+        method: GET
+```
+
+```bash
+# Keep clients that only ping every 60s connected across the ping boundary
+oasmock --from api.yaml --ws-read-idle 60s --ws-read-idle-extension 5s
+```
 
 ## Exit Codes
 

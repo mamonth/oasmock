@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/mamonth/oasmock/internal/asyncapi"
 	"github.com/mamonth/oasmock/internal/loader"
 	"github.com/mamonth/oasmock/internal/server"
 	"github.com/spf13/cobra"
@@ -47,6 +50,7 @@ type mockConfig struct {
 	historySize  int
 	noControlAPI bool
 	tls          tlsOptions
+	wsKeepalive  *asyncapi.WSKeepalive
 }
 
 func validationError(format string, args ...any) error {
@@ -208,6 +212,10 @@ func init() {
 	mockCmd.Flags().StringVar(&config.tls.cert, "tls-cert", "", "Path to the PEM TLS certificate. Requires --tls-key.")
 	mockCmd.Flags().StringVar(&config.tls.key, "tls-key", "", "Path to the PEM TLS private key. Requires --tls-cert.")
 	mockCmd.Flags().IntVar(&config.tls.port, "tls-port", defaultTLSPort, "Port for the additional HTTPS listener. Use 0 to bind an OS-assigned port.")
+	mockCmd.Flags().String("ws-read-idle", asyncapi.DefaultWSReadIdle.String(), "Idle read deadline for raw WebSocket channels. Use 0s to disable reaping.")
+	mockCmd.Flags().String("ws-read-idle-extension", "0s", "Extra grace added to the raw WebSocket idle deadline.")
+	mockCmd.Flags().String("ws-ping-interval", "0s", "Server-initiated WebSocket ping interval. Use 0s to disable.")
+	mockCmd.Flags().Bool("ws-write-extends-read", false, "Refresh the raw WebSocket read deadline on every server write.")
 
 	// Bind environment variables
 	viper.SetEnvPrefix("OASMOCK")
@@ -227,6 +235,10 @@ func init() {
 	_ = viper.BindPFlag("tls_cert", mockCmd.Flags().Lookup("tls-cert"))
 	_ = viper.BindPFlag("tls_key", mockCmd.Flags().Lookup("tls-key"))
 	_ = viper.BindPFlag("tls_port", mockCmd.Flags().Lookup("tls-port"))
+	_ = viper.BindPFlag("ws_read_idle", mockCmd.Flags().Lookup("ws-read-idle"))
+	_ = viper.BindPFlag("ws_read_idle_extension", mockCmd.Flags().Lookup("ws-read-idle-extension"))
+	_ = viper.BindPFlag("ws_ping_interval", mockCmd.Flags().Lookup("ws-ping-interval"))
+	_ = viper.BindPFlag("ws_write_extends_read", mockCmd.Flags().Lookup("ws-write-extends-read"))
 }
 
 func runMock(cmd *cobra.Command, args []string) error {
@@ -336,6 +348,75 @@ func (c mockConfig) serverConfig() server.Config {
 		HistorySize:      c.historySize,
 		EnableControlAPI: !c.noControlAPI,
 		TLS:              tlsConfig,
+		WSKeepalive:      c.wsKeepalive,
+	}
+}
+
+// resolveWSKeepaliveOptions parses the raw WebSocket keepalive options from
+// Viper. Durations must be Go duration strings and non-negative; invalid values
+// are reported as startup (validation) errors.
+func resolveWSKeepaliveOptions() (*asyncapi.WSKeepalive, error) {
+	idle, err := parseDurationOption("ws_read_idle", asyncapi.DefaultWSReadIdle)
+	if err != nil {
+		return nil, err
+	}
+	extension, err := parseDurationOption("ws_read_idle_extension", 0)
+	if err != nil {
+		return nil, err
+	}
+	ping, err := parseDurationOption("ws_ping_interval", 0)
+	if err != nil {
+		return nil, err
+	}
+	writeExtends, err := parseBoolOption("ws_write_extends_read", false)
+	if err != nil {
+		return nil, err
+	}
+	return &asyncapi.WSKeepalive{
+		ReadIdle:          &idle,
+		ReadIdleExtension: &extension,
+		PingInterval:      &ping,
+		WriteExtendsRead:  &writeExtends,
+	}, nil
+}
+
+// parseDurationOption parses a duration option from Viper. A bare number
+// (e.g. "90") is rejected because it has no unit; only Go duration strings
+// (e.g. "90s", "5m") are accepted.
+func parseDurationOption(key string, def time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(viper.GetString(key))
+	if raw == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, validationError("%s must be a duration such as 90s or 5m", key)
+	}
+	if d < 0 {
+		return 0, validationError("%s must not be negative", key)
+	}
+	return d, nil
+}
+
+// parseBoolOption parses a boolean option from Viper across sources (a bound
+// flag yields a bool, the environment yields a string).
+func parseBoolOption(key string, def bool) (bool, error) {
+	switch v := viper.Get(key).(type) {
+	case nil:
+		return def, nil
+	case bool:
+		return v, nil
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return def, nil
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return false, validationError("%s must be a boolean", key)
+		}
+		return b, nil
+	default:
+		return false, validationError("%s must be a boolean", key)
 	}
 }
 
@@ -359,6 +440,11 @@ func resolveMockConfig(cmd *cobra.Command) (mockConfig, error) {
 		return mockConfig{}, err
 	}
 
+	wsKeepalive, err := resolveWSKeepaliveOptions()
+	if err != nil {
+		return mockConfig{}, err
+	}
+
 	cfg := mockConfig{
 		sources:      config.sources,
 		prefixes:     config.prefixes,
@@ -369,6 +455,7 @@ func resolveMockConfig(cmd *cobra.Command) (mockConfig, error) {
 		historySize:  viper.GetInt("history_size"),
 		noControlAPI: viper.GetBool("no_control_api"),
 		tls:          resolveTLSOptions(cmd),
+		wsKeepalive:  wsKeepalive,
 	}
 
 	// Configure structured logging from the single resolved verbosity value.

@@ -3,7 +3,9 @@ package asyncapi
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	benelser "github.com/benelser/go-asyncapi"
 	"gopkg.in/yaml.v3"
@@ -32,8 +34,26 @@ func Parse(data []byte) (*Document, error) {
 		return nil, err
 	}
 
-	captureSignalR(doc, data)
+	// Decode the raw document once so both root- and channel-level x-*
+	// extensions can be recovered without re-parsing the YAML.
+	rawExt := decodeRawExtensions(data)
+	captureSignalR(doc, rawExt)
+	if err := captureChannelKeepalive(doc, rawExt); err != nil {
+		return nil, err
+	}
 	return doc, nil
+}
+
+// decodeRawExtensions decodes the raw document into a generic map so x-*
+// extensions can be looked up directly. A decode failure yields nil: the
+// backing parser has already validated the document structure at this point,
+// so the extensions are simply treated as absent.
+func decodeRawExtensions(data []byte) map[string]any {
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 // validate performs structural validation against spec requirements.
@@ -134,11 +154,7 @@ func iterBindings(b *benelser.ChannelBindings) []string {
 // captureSignalR surfaces the root-level x-signalr extension on the document.
 // The backing parser's Document keeps no root extension map populated, so the
 // raw document is decoded and the extension looked up directly.
-func captureSignalR(doc *Document, data []byte) {
-	var m map[string]any
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return
-	}
+func captureSignalR(doc *Document, m map[string]any) {
 	v, ok := m[signalRKey]
 	if !ok {
 		return
@@ -155,6 +171,117 @@ func captureSignalR(doc *Document, data []byte) {
 
 // signalRKey is the root-level x-signalr extension name.
 const signalRKey = "x-signalr"
+
+// Channel-level WebSocket keepalive extension names.
+const (
+	extWSReadIdle          = "x-ws-read-idle"
+	extWSReadIdleExtension = "x-ws-read-idle-extension"
+	extWSPingInterval      = "x-ws-ping-interval"
+	extWSWriteExtendsRead  = "x-ws-write-extends-read"
+)
+
+// captureChannelKeepalive surfaces channel-level x-ws-* extensions on the
+// neutral Channel model. The backing parser keeps no channel extension map, so
+// the raw document is decoded and the extensions are looked up directly. Any
+// invalid duration or boolean fails parsing so schema loading fails at startup.
+func captureChannelKeepalive(doc *Document, m map[string]any) error {
+	channels, ok := m["channels"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	for id, value := range channels {
+		obj, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		kp, err := parseChannelKeepalive(id, obj)
+		if err != nil {
+			return err
+		}
+		if kp == nil {
+			continue
+		}
+		if ch := doc.Channel(id); ch != nil {
+			ch.WSKeepalive = kp
+		}
+	}
+	return nil
+}
+
+// parseChannelKeepalive reads the x-ws-* extensions of one channel. It returns
+// nil when the channel declares none.
+func parseChannelKeepalive(channelID string, obj map[string]any) (*WSKeepalive, error) {
+	kp := &WSKeepalive{}
+	found := false
+	if v, ok := obj[extWSReadIdle]; ok {
+		d, err := parseExtensionDuration(channelID, extWSReadIdle, v)
+		if err != nil {
+			return nil, err
+		}
+		kp.ReadIdle = &d
+		found = true
+	}
+	if v, ok := obj[extWSReadIdleExtension]; ok {
+		d, err := parseExtensionDuration(channelID, extWSReadIdleExtension, v)
+		if err != nil {
+			return nil, err
+		}
+		kp.ReadIdleExtension = &d
+		found = true
+	}
+	if v, ok := obj[extWSPingInterval]; ok {
+		d, err := parseExtensionDuration(channelID, extWSPingInterval, v)
+		if err != nil {
+			return nil, err
+		}
+		kp.PingInterval = &d
+		found = true
+	}
+	if v, ok := obj[extWSWriteExtendsRead]; ok {
+		b, err := parseExtensionBool(channelID, extWSWriteExtendsRead, v)
+		if err != nil {
+			return nil, err
+		}
+		kp.WriteExtendsRead = &b
+		found = true
+	}
+	if !found {
+		return nil, nil
+	}
+	return kp, nil
+}
+
+// parseExtensionDuration parses a non-negative Go duration string.
+func parseExtensionDuration(channelID, ext string, v any) (time.Duration, error) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, fmt.Errorf("invalid AsyncAPI schema: channel %q extension %s must be a duration string", channelID, ext)
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid AsyncAPI schema: channel %q extension %s: %w", channelID, ext, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("invalid AsyncAPI schema: channel %q extension %s must not be negative", channelID, ext)
+	}
+	return d, nil
+}
+
+// parseExtensionBool parses a boolean extension value (bool or bool string).
+func parseExtensionBool(channelID, ext string, v any) (bool, error) {
+	switch b := v.(type) {
+	case bool:
+		return b, nil
+	case string:
+		parsed, err := strconv.ParseBool(b)
+		if err != nil {
+			return false, fmt.Errorf("invalid AsyncAPI schema: channel %q extension %s must be a boolean", channelID, ext)
+		}
+		return parsed, nil
+	default:
+		return false, fmt.Errorf("invalid AsyncAPI schema: channel %q extension %s must be a boolean", channelID, ext)
+	}
+}
 
 //nolint:gocyclo // schema-to-neutral-document field mapping branches
 func mapDocument(raw *benelser.Document) (*Document, error) {

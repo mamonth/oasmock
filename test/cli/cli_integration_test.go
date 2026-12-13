@@ -1281,3 +1281,94 @@ func runCLIExitCode(t *testing.T, args ...string) int {
 	require.True(t, ok, "expected exit error, got %v (output: %s)", err, output)
 	return exitErr.ExitCode()
 }
+
+// startWSKeepaliveMock starts the binary serving a ws channel schema with the
+// given extra args and returns the chosen port and a stop function.
+func startWSKeepaliveMock(t *testing.T, schema string, extra ...string) (int, func()) {
+	t.Helper()
+	port := clihelper.FindFreePort(t)
+	args := append([]string{"mock", "--from", schema, "--port", strconv.Itoa(port)}, extra...)
+	cmd := exec.Command(binaryPath(t), args...)
+	stderrPipe, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start(), "failed to start mock command")
+	out := captureUntil(t, stderrPipe, 6*time.Second, "Mock server started")
+	require.Contains(t, out, "Mock server started", "mock command did not start: %s", out)
+	return port, func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+}
+
+/*
+Scenario: CLI raw WebSocket keepalive behavior with scaled and idle windows
+Given the oasmock binary serving a ws channel with configurable keepalive options
+When one client sends only pings past several idle windows and another client sends nothing with a 5s idle
+Then the pinging client stays connected and the silent client is closed near the idle window
+
+Related spec scenarios: RS.WSK.1, RS.WSK.3, RS.CLI.46
+*/
+func TestCLIWebSocketKeepalive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	dir := t.TempDir()
+	schema := filepath.Join(dir, "ws.yaml")
+	require.NoError(t, os.WriteFile(schema, []byte(`asyncapi: 3.0.0
+info:
+  title: WS Keepalive
+  version: 1.0.0
+channels:
+  socket:
+    address: /socket
+    bindings:
+      ws:
+        method: GET
+    messages:
+      msg:
+        payload:
+          ok: true
+operations:
+  sendSocket:
+    action: send
+    channel:
+      $ref: '#/channels/socket'
+`), 0644))
+
+	t.Run("control-only client survives multiple idle windows", func(t *testing.T) {
+		port, stop := startWSKeepaliveMock(t, schema, "--ws-read-idle", "500ms", "--ws-read-idle-extension", "100ms")
+		defer stop()
+
+		conn, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://127.0.0.1:%d/socket", port), nil)
+		require.NoError(t, err)
+		defer conn.Close() //nolint:errcheck
+
+		for i := 0; i < 12; i++ {
+			require.NoError(t, conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)))
+			time.Sleep(100 * time.Millisecond)
+		}
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"hello":1}`)))
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, msg, err := conn.ReadMessage()
+		require.NoError(t, err, "control-only client should still be connected")
+		assert.JSONEq(t, `{}`, string(msg))
+	})
+
+	t.Run("silent client closes near the idle window", func(t *testing.T) {
+		port, stop := startWSKeepaliveMock(t, schema, "--ws-read-idle", "5s")
+		defer stop()
+
+		conn, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://127.0.0.1:%d/socket", port), nil)
+		require.NoError(t, err)
+		defer conn.Close() //nolint:errcheck
+
+		start := time.Now()
+		_ = conn.SetReadDeadline(time.Now().Add(9 * time.Second))
+		_, _, err = conn.ReadMessage()
+		require.Error(t, err, "silent client should be closed")
+		elapsed := time.Since(start)
+		assert.GreaterOrEqual(t, elapsed, 4*time.Second, "closed too early: %s", elapsed)
+		assert.LessOrEqual(t, elapsed, 9*time.Second, "closed too late: %s", elapsed)
+	})
+}

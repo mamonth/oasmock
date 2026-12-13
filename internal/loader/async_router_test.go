@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mamonth/oasmock/internal/asyncapi"
 	"github.com/stretchr/testify/assert"
@@ -361,4 +362,56 @@ func mustAsyncInfo(t *testing.T, spec, prefix string) SchemaInfo {
 	doc, err := asyncapi.Parse([]byte(spec))
 	require.NoError(t, err)
 	return SchemaInfo{Kind: KindAsyncAPI, Async: doc, Prefix: prefix}
+}
+
+const keepaliveChannelSpec = `asyncapi: 3.0.0
+info:
+  title: Keepalive
+  version: 1.0.0
+channels:
+  socket:
+    address: /socket
+    x-ws-read-idle: 0s
+    x-ws-read-idle-extension: 5s
+    x-ws-ping-interval: 30s
+    x-ws-write-extends-read: false
+    bindings:
+      ws:
+        method: GET
+    messages:
+      msg:
+        payload:
+          ok: true
+operations:
+  receiveSocket:
+    action: receive
+    channel:
+      $ref: '#/channels/socket'
+`
+
+/*
+Scenario: Propagating channel keepalive overrides onto the ws route mapping
+Given an AsyncAPI ws channel declaring x-ws-* keepalive overrides including explicit zero/false
+When BuildRouteMappings is called
+Then the produced route mapping carries those overrides, preserving explicit zero values
+
+Related spec scenarios: RS.WSK.10, RS.WSK.11
+*/
+func TestBuildAsyncRouteMappings_KeepaliveOverrides(t *testing.T) {
+	t.Parallel()
+
+	info := mustAsyncInfo(t, keepaliveChannelSpec, "")
+	mappings, err := BuildRouteMappings([]SchemaInfo{info})
+	require.NoError(t, err)
+	require.Len(t, mappings, 1)
+	rm := mappings[0]
+	require.NotNil(t, rm.WSKeepalive)
+	require.NotNil(t, rm.WSKeepalive.ReadIdle)
+	require.NotNil(t, rm.WSKeepalive.ReadIdleExtension)
+	require.NotNil(t, rm.WSKeepalive.PingInterval)
+	require.NotNil(t, rm.WSKeepalive.WriteExtendsRead)
+	assert.Equal(t, time.Duration(0), *rm.WSKeepalive.ReadIdle)
+	assert.Equal(t, 5*time.Second, *rm.WSKeepalive.ReadIdleExtension)
+	assert.Equal(t, 30*time.Second, *rm.WSKeepalive.PingInterval)
+	assert.False(t, *rm.WSKeepalive.WriteExtendsRead)
 }
