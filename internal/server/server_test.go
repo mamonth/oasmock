@@ -1253,9 +1253,9 @@ func TestPaginateRecords(t *testing.T) {
 Scenario: Converting request records to API response format
 Given a list of request records
 When recordsToAPIResponse is called
-Then it returns properly formatted API response items
+Then it returns properly formatted API response items with parsed bodies and raw bodies
 
-Related spec scenarios: RS.MAPI.13
+Related spec scenarios: RS.MAPI.13, RS.MAPI.40, RS.MAPI.41, RS.MAPI.42
 */
 func TestRecordsToAPIResponse(t *testing.T) {
 	t.Parallel()
@@ -1289,10 +1289,19 @@ func TestRecordsToAPIResponse(t *testing.T) {
 			Headers:   http.Header{},
 			Body:      nil,
 		},
+		{
+			ID:        "4",
+			Timestamp: now.Add(3 * time.Hour),
+			Method:    "POST",
+			Path:      "/v3/order",
+			Query:     "",
+			Headers:   http.Header{"Content-Type": []string{"application/x-www-form-urlencoded"}},
+			Body:      []byte("newClientOrderId=abc&quantity=1.5&side=SELL"),
+		},
 	}
 
 	items := recordsToAPIResponse(records)
-	require.Len(t, items, 3, "should return 3 items")
+	require.Len(t, items, 4, "should return 4 items")
 
 	// Check first record (JSON body)
 	item0 := items[0]
@@ -1302,6 +1311,7 @@ func TestRecordsToAPIResponse(t *testing.T) {
 	body0, ok := item0["body"].(map[string]any)
 	require.True(t, ok, "body should be map")
 	assert.Equal(t, "world", body0["hello"], "body content mismatch")
+	assert.Equal(t, `{"hello":"world"}`, item0["rawBody"], "raw body mismatch")
 	headers0, ok := item0["headers"].(map[string]string)
 	require.True(t, ok, "headers should be map[string]string")
 	assert.Equal(t, "application/json", headers0["Content-Type"], "header mismatch")
@@ -1311,6 +1321,7 @@ func TestRecordsToAPIResponse(t *testing.T) {
 	body1, ok := item1["body"].(string)
 	require.True(t, ok, "body should be string")
 	assert.Equal(t, "plain text", body1, "body text mismatch")
+	assert.Equal(t, "plain text", item1["rawBody"], "raw body mismatch")
 	headers1, ok := item1["headers"].(map[string]string)
 	require.True(t, ok, "headers should be map[string]string")
 	assert.Equal(t, "value1", headers1["X-Custom"], "header mismatch")
@@ -1318,6 +1329,45 @@ func TestRecordsToAPIResponse(t *testing.T) {
 	// Check third record (no body)
 	item2 := items[2]
 	assert.Nil(t, item2["body"], "body should be nil")
+	assert.NotContains(t, item2, "rawBody", "rawBody should be omitted")
+
+	// Check fourth record (form body)
+	item3 := items[3]
+	body3, ok := item3["body"].(map[string]any)
+	require.True(t, ok, "form body should be a map")
+	assert.Equal(t, "abc", body3["newClientOrderId"])
+	assert.Equal(t, "1.5", body3["quantity"])
+	assert.Equal(t, "SELL", body3["side"])
+	assert.Equal(t, "newClientOrderId=abc&quantity=1.5&side=SELL", item3["rawBody"])
+}
+
+/*
+Scenario: Preferring the typed parse captured during request handling
+Given a record carrying a typed parsed body
+When recordsToAPIResponse is called
+Then the typed body is returned together with the raw body
+
+Related spec scenarios: RS.MAPI.40
+*/
+func TestRecordsToAPIResponseUsesTypedParsedBody(t *testing.T) {
+	t.Parallel()
+
+	record := RequestRecord{
+		ID:         "1",
+		Timestamp:  time.Now(),
+		Method:     "POST",
+		Path:       "/v3/order",
+		Headers:    http.Header{"Content-Type": []string{"application/x-www-form-urlencoded"}},
+		Body:       []byte("quantity=1.5"),
+		ParsedBody: map[string]any{"quantity": float64(1.5)},
+	}
+
+	items := recordsToAPIResponse([]RequestRecord{record})
+	require.Len(t, items, 1)
+	body, ok := items[0]["body"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, float64(1.5), body["quantity"])
+	assert.Equal(t, "quantity=1.5", items[0]["rawBody"])
 }
 
 /*

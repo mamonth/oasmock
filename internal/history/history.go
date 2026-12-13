@@ -23,11 +23,14 @@ type RequestRecord struct {
 	// ResolvedPath is the concrete request path (path parameters substituted)
 	// when it differs from Path, which keeps the route pattern for async
 	// records.
-	ResolvedPath string          `json:"resolvedPath,omitempty"`
-	Query        string          `json:"query,omitempty"`
-	Headers      http.Header     `json:"headers"`
-	Body         []byte          `json:"body,omitempty"`
-	Response     *ResponseRecord `json:"response,omitempty"`
+	ResolvedPath string      `json:"resolvedPath,omitempty"`
+	Query        string      `json:"query,omitempty"`
+	Headers      http.Header `json:"headers"`
+	Body         []byte      `json:"body,omitempty"`
+	// ParsedBody is the typed request-body parse captured during handling. It
+	// is not serialized directly; history output derives from it.
+	ParsedBody any             `json:"-"`
+	Response   *ResponseRecord `json:"response,omitempty"`
 }
 
 // ResponseRecord captures details of the HTTP response.

@@ -457,12 +457,15 @@ func recordToAPIItem(rec RequestRecord) map[string]any {
 		"ts":           rec.Timestamp.UnixMilli(),
 		"url":          rec.Path + "?" + rec.Query,
 		"method":       rec.Method,
-		"body":         parsedBody(rec.Body),
+		"body":         parsedHistoryBody(rec),
 		"headers":      flatHeaders(rec.Headers),
 		"seq":          rec.Seq,
 		"protocol":     rec.Protocol,
 		"direction":    rec.Direction,
 		"responseCode": responseCode(rec.Response),
+	}
+	if len(rec.Body) > 0 {
+		item["rawBody"] = string(rec.Body)
 	}
 	if rec.ResolvedPath != "" && rec.ResolvedPath != rec.Path {
 		item["resolvedPath"] = rec.ResolvedPath
@@ -470,16 +473,40 @@ func recordToAPIItem(rec RequestRecord) map[string]any {
 	return item
 }
 
-// parsedBody returns the JSON-decoded body when possible, else the raw string.
-func parsedBody(body []byte) any {
-	if len(body) == 0 {
+// parsedHistoryBody returns the parsed request body for a record, preferring the
+// typed parse captured during request handling and falling back to a read-time
+// parse for records that never reached the mock handler.
+func parsedHistoryBody(rec RequestRecord) any {
+	if rec.ParsedBody != nil {
+		return rec.ParsedBody
+	}
+	if len(rec.Body) == 0 {
 		return nil
 	}
-	var decoded any
-	if err := json.Unmarshal(body, &decoded); err == nil {
-		return decoded
+	if isFormURLEncoded(headerValue(rec.Headers, "Content-Type")) {
+		if values := parseFormValues(rec.Body); values != nil {
+			return values
+		}
 	}
-	return string(body)
+	var jsonBody any
+	if err := json.Unmarshal(rec.Body, &jsonBody); err == nil {
+		return jsonBody
+	}
+	return string(rec.Body)
+}
+
+// headerValue returns the first value of a header, matching the name
+// case-insensitively even when the map key was not canonicalized.
+func headerValue(headers http.Header, name string) string {
+	if value := headers.Get(name); value != "" {
+		return value
+	}
+	for key, values := range headers {
+		if strings.EqualFold(key, name) && len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
 }
 
 // flatHeaders collapses multi-valued headers to their first value.
