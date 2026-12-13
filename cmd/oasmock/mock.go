@@ -212,7 +212,7 @@ func init() {
 	mockCmd.Flags().StringVar(&config.tls.cert, "tls-cert", "", "Path to the PEM TLS certificate. Requires --tls-key.")
 	mockCmd.Flags().StringVar(&config.tls.key, "tls-key", "", "Path to the PEM TLS private key. Requires --tls-cert.")
 	mockCmd.Flags().IntVar(&config.tls.port, "tls-port", defaultTLSPort, "Port for the additional HTTPS listener. Use 0 to bind an OS-assigned port.")
-	mockCmd.Flags().String("ws-read-idle", "60s", "Idle read deadline for raw WebSocket channels. Use 0s to disable reaping.")
+	mockCmd.Flags().String("ws-read-idle", asyncapi.DefaultWSReadIdle.String(), "Idle read deadline for raw WebSocket channels. Use 0s to disable reaping.")
 	mockCmd.Flags().String("ws-read-idle-extension", "0s", "Extra grace added to the raw WebSocket idle deadline.")
 	mockCmd.Flags().String("ws-ping-interval", "0s", "Server-initiated WebSocket ping interval. Use 0s to disable.")
 	mockCmd.Flags().Bool("ws-write-extends-read", false, "Refresh the raw WebSocket read deadline on every server write.")
@@ -356,7 +356,7 @@ func (c mockConfig) serverConfig() server.Config {
 // Viper. Durations must be Go duration strings and non-negative; invalid values
 // are reported as startup (validation) errors.
 func resolveWSKeepaliveOptions() (*asyncapi.WSKeepalive, error) {
-	idle, err := parseDurationOption("ws_read_idle", 60*time.Second)
+	idle, err := parseDurationOption("ws_read_idle", asyncapi.DefaultWSReadIdle)
 	if err != nil {
 		return nil, err
 	}

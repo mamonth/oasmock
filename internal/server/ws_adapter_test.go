@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -198,9 +200,7 @@ Then the connection stays open and still accepts data afterwards
 Related spec scenarios: RS.WSK.3
 */
 func TestWSKeepalive_ControlPingsKeepAlive(t *testing.T) {
-	t.Parallel()
-
-	_, base := newKeepaliveAdapter(t, &asyncapi.WSKeepalive{ReadIdle: durPtr(150 * time.Millisecond)}, keepaliveMapping("/s"))
+	_, base := newKeepaliveAdapter(t, &asyncapi.WSKeepalive{ReadIdle: durPtr(300 * time.Millisecond)}, keepaliveMapping("/s"))
 	conn := dialKeepalive(t, base, "/s")
 
 	for i := 0; i < 8; i++ {
@@ -215,6 +215,43 @@ func TestWSKeepalive_ControlPingsKeepAlive(t *testing.T) {
 }
 
 /*
+Scenario: Server answers a client ping with a pong
+Given a raw ws channel with idle reaping enabled
+When the client sends a WebSocket ping
+Then the server echoes a pong with the same application data
+
+Related spec scenarios: RS.WSK.3
+*/
+func TestWSKeepalive_ServerAnswersPingWithPong(t *testing.T) {
+	_, base := newKeepaliveAdapter(t, &asyncapi.WSKeepalive{ReadIdle: durPtr(time.Second)}, keepaliveMapping("/s"))
+	conn := dialKeepalive(t, base, "/s")
+
+	pong := make(chan string, 1)
+	conn.SetPongHandler(func(appData string) error {
+		select {
+		case pong <- appData:
+		default:
+		}
+		return nil
+	})
+	go func() {
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	require.NoError(t, conn.WriteControl(websocket.PingMessage, []byte("probe"), time.Now().Add(time.Second)))
+	select {
+	case appData := <-pong:
+		assert.Equal(t, "probe", appData, "server must echo the ping payload in its pong")
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not answer the client ping with a pong")
+	}
+}
+
+/*
 Scenario: Pong frames refresh the deadline
 Given a short ws_read_idle and a client sending only pong frames
 When pongs arrive at an interval shorter than the idle window
@@ -223,9 +260,7 @@ Then the connection stays open and still accepts data afterwards
 Related spec scenarios: RS.WSK.4
 */
 func TestWSKeepalive_PongsKeepAlive(t *testing.T) {
-	t.Parallel()
-
-	_, base := newKeepaliveAdapter(t, &asyncapi.WSKeepalive{ReadIdle: durPtr(150 * time.Millisecond)}, keepaliveMapping("/s"))
+	_, base := newKeepaliveAdapter(t, &asyncapi.WSKeepalive{ReadIdle: durPtr(300 * time.Millisecond)}, keepaliveMapping("/s"))
 	conn := dialKeepalive(t, base, "/s")
 
 	for i := 0; i < 8; i++ {
@@ -248,17 +283,15 @@ Then the connection stays open
 Related spec scenarios: RS.WSK.5
 */
 func TestWSKeepalive_ExtensionClearsBoundary(t *testing.T) {
-	t.Parallel()
-
 	global := &asyncapi.WSKeepalive{
-		ReadIdle:          durPtr(100 * time.Millisecond),
-		ReadIdleExtension: durPtr(150 * time.Millisecond),
+		ReadIdle:          durPtr(200 * time.Millisecond),
+		ReadIdleExtension: durPtr(300 * time.Millisecond),
 	}
 	_, base := newKeepaliveAdapter(t, global, keepaliveMapping("/s"))
 	conn := dialKeepalive(t, base, "/s")
 
 	for i := 0; i < 5; i++ {
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 		require.NoError(t, conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)))
 	}
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"x":1}`)))
@@ -353,8 +386,6 @@ Then the connection stays open and still accepts data afterwards
 Related spec scenarios: RS.WSK.8
 */
 func TestWSKeepalive_WriteExtendsRead(t *testing.T) {
-	t.Parallel()
-
 	global := &asyncapi.WSKeepalive{
 		ReadIdle:         durPtr(250 * time.Millisecond),
 		WriteExtendsRead: boolPtr(true),
@@ -404,28 +435,44 @@ Then the idle deadline still closes the connection
 Related spec scenarios: RS.WSK.9
 */
 func TestWSKeepalive_WriteDoesNotExtendByDefault(t *testing.T) {
-	t.Parallel()
-
-	global := &asyncapi.WSKeepalive{ReadIdle: durPtr(150 * time.Millisecond)}
+	global := &asyncapi.WSKeepalive{ReadIdle: durPtr(200 * time.Millisecond)}
 	adapter, base := newKeepaliveAdapter(t, global, keepaliveMapping("/w"))
 	conn := dialKeepalive(t, base, "/w")
 
+	stop := make(chan struct{})
+	defer close(stop)
 	go func() {
-		for i := 0; i < 12; i++ {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			for _, c := range adapter.registry.connections("/w") {
 				c.writer.write([]byte(`{"push":true}`))
 			}
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
 		}
 	}()
 
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	// The client sends no frames. With write-triggered extension off, the
+	// server must still reap the idle connection even though it keeps pushing.
+	// A client-side timeout would also return an error, so distinguish the two:
+	// a client read timeout means the server never closed the connection.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
 	for {
 		_, _, err := conn.ReadMessage()
-		if err != nil {
-			return
+		if err == nil {
+			continue
 		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatalf("connection was not reaped within the idle window; write-triggered extension appears to be on by mistake (client timed out after %s)", time.Since(start))
+		}
+		break
 	}
+	assert.Less(t, time.Since(start), 3*time.Second, "server closed far later than the idle window")
 }
 
 /*

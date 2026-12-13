@@ -26,7 +26,7 @@ var wsUpgrader = websocket.Upgrader{
 // the lifetime of silently-dead peers so their goroutines and registrations
 // are not leaked. It remains the default for raw ws channels and the fixed
 // bound for SignalR and the management stream.
-const wsReadIdleBounds = 60 * time.Second
+const wsReadIdleBounds = asyncapi.DefaultWSReadIdle
 
 // wsKeepaliveSettings is the resolved, concrete keepalive policy for one
 // connection. It is derived from the built-in defaults, overlaid with the

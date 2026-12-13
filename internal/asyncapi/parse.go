@@ -34,11 +34,26 @@ func Parse(data []byte) (*Document, error) {
 		return nil, err
 	}
 
-	captureSignalR(doc, data)
-	if err := captureChannelKeepalive(doc, data); err != nil {
+	// Decode the raw document once so both root- and channel-level x-*
+	// extensions can be recovered without re-parsing the YAML.
+	rawExt := decodeRawExtensions(data)
+	captureSignalR(doc, rawExt)
+	if err := captureChannelKeepalive(doc, rawExt); err != nil {
 		return nil, err
 	}
 	return doc, nil
+}
+
+// decodeRawExtensions decodes the raw document into a generic map so x-*
+// extensions can be looked up directly. A decode failure yields nil: the
+// backing parser has already validated the document structure at this point,
+// so the extensions are simply treated as absent.
+func decodeRawExtensions(data []byte) map[string]any {
+	var m map[string]any
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 // validate performs structural validation against spec requirements.
@@ -139,11 +154,7 @@ func iterBindings(b *benelser.ChannelBindings) []string {
 // captureSignalR surfaces the root-level x-signalr extension on the document.
 // The backing parser's Document keeps no root extension map populated, so the
 // raw document is decoded and the extension looked up directly.
-func captureSignalR(doc *Document, data []byte) {
-	var m map[string]any
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return
-	}
+func captureSignalR(doc *Document, m map[string]any) {
 	v, ok := m[signalRKey]
 	if !ok {
 		return
@@ -173,11 +184,7 @@ const (
 // neutral Channel model. The backing parser keeps no channel extension map, so
 // the raw document is decoded and the extensions are looked up directly. Any
 // invalid duration or boolean fails parsing so schema loading fails at startup.
-func captureChannelKeepalive(doc *Document, data []byte) error {
-	var m map[string]any
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil
-	}
+func captureChannelKeepalive(doc *Document, m map[string]any) error {
 	channels, ok := m["channels"].(map[string]any)
 	if !ok {
 		return nil

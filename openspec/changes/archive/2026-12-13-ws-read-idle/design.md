@@ -103,6 +103,7 @@ Only `ws_adapter.go` consumes the new options. `signalr_conn.go` and `manage_ws.
 - [Write-triggered extension masks half-open readers] → off by default, opt-in only.
 - [Channel `$ref` overrides are ignored] → documented limitation; inline channels are the supported form.
 - [More knobs increase config surface] → defaults preserve current behavior, so existing setups are unaffected.
+- [Known limitation, deliberately out of scope] → SignalR and the management `/_mock/stream` keep their existing behavior, including the unreachable `PingMessage` branch and `writeMessage`'s empty-payload guard that silently drops nil-payload pings. These are pre-existing and unchanged by this change; fixing them is a separate change.
 
 ## Migration Plan
 

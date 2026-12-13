@@ -92,6 +92,12 @@ type WSKeepalive struct {
 	WriteExtendsRead  *bool
 }
 
+// DefaultWSReadIdle is the built-in idle read deadline for raw WebSocket
+// channels, used when neither global configuration nor a channel override sets
+// a value. It is the single source of truth for the default across the CLI and
+// the server.
+const DefaultWSReadIdle = 60 * time.Second
+
 // Parameter is a channel address parameter.
 type Parameter struct {
 	Name string

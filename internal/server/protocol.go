@@ -45,10 +45,10 @@ type ProtocolAdapter interface {
 }
 
 // defaultProtocolAdapters is the set of adapters seeded for a new server.
-func defaultProtocolAdapters(config Config) map[string]ProtocolAdapter {
+func defaultProtocolAdapters(keepalive *asyncapi.WSKeepalive) map[string]ProtocolAdapter {
 	return map[string]ProtocolAdapter{
 		asyncapi.ProtocolHTTP: &httpProtocolAdapter{},
-		asyncapi.ProtocolWS:   newWSProtocolAdapter(config.WSKeepalive),
+		asyncapi.ProtocolWS:   newWSProtocolAdapter(keepalive),
 	}
 }
 

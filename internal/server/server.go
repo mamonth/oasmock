@@ -151,7 +151,7 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 		registry:         registry,
 		engine:           newExampleEngine(config, deps, registry),
 		rpcMappings:      rpcMappings,
-		protocolAdapters: defaultProtocolAdapters(config),
+		protocolAdapters: defaultProtocolAdapters(config.WSKeepalive),
 	}
 	s.hubMgr = newHubManager(s.engine, s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter), schemas)
 	s.manageStream = newManageStream(config.Verbose)
