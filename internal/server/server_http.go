@@ -98,7 +98,12 @@ func (r *responseRecorder) Flush() {
 	}
 }
 
-func buildRequestSource(r *http.Request, pathParams map[string]string, callBody any) *runtime.RequestSource {
+// buildRequestSource constructs the runtime request data source from an
+// inbound HTTP request. When callBody is non-nil it is used verbatim (the RPC
+// gateway passes the decoded call body); otherwise the request body is read,
+// parsed by content type (form-urlencoded or JSON) and restored for downstream
+// handlers.
+func buildRequestSource(r *http.Request, mapping *RouteMapping, pathParams map[string]string, callBody any) *runtime.RequestSource {
 	// Parse query parameters
 	query := r.URL.Query()
 	queryMap := make(map[string][]string, len(query))
@@ -115,17 +120,19 @@ func buildRequestSource(r *http.Request, pathParams map[string]string, callBody 
 	for _, c := range r.Cookies() {
 		cookies[c.Name] = c.Value
 	}
-	// Parse body (JSON only for now) - note: body already read by
-	// requestHistoryMiddleware; RPC bodies arrive pre-decoded in callBody.
+	// Parse body - note: body already read by requestHistoryMiddleware; RPC
+	// bodies arrive pre-decoded in callBody. Form bodies are decoded and typed
+	// by content type; other bodies fall back to JSON.
 	body := callBody
 	if callBody == nil && r.Body != nil {
 		if bodyBytes, err := io.ReadAll(r.Body); err == nil && len(bodyBytes) > 0 {
-			var parsed any
-			if err := json.Unmarshal(bodyBytes, &parsed); err == nil {
-				body = parsed
-			}
+			body = decodeHTTPBody(r.Header.Get("Content-Type"), bodyBytes, operationOf(mapping))
 			// Restore body for downstream handlers
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			// Share the typed parse with request history recording.
+			if cell := requestBodyCellFrom(r.Context()); cell != nil {
+				cell.parsed = body
+			}
 		}
 	}
 	return &runtime.RequestSource{
@@ -200,7 +207,7 @@ type responseResult struct {
 
 func (s *Server) selectAndGenerateResponse(r *http.Request, mapping *RouteMapping, pathParams map[string]string, callBody any) (responseResult, error) {
 	evaluator := runtime.NewEvaluator()
-	evaluator.AddSource(runtime.SourceRequest, buildRequestSource(r, pathParams, callBody))
+	evaluator.AddSource(runtime.SourceRequest, buildRequestSource(r, mapping, pathParams, callBody))
 	evaluator.AddSource(runtime.SourceState, s.newStateSource(mapping.Prefix))
 	evaluator.AddSource(runtime.SourceEnv, s.newEnvSource())
 
@@ -307,6 +314,9 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
+		cell := &requestBodyCell{}
+		r = r.WithContext(withRequestBodyCell(r.Context(), cell))
+
 		// Create response recorder
 		recorder := &responseRecorder{
 			ResponseWriter: w,
@@ -319,13 +329,14 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 
 		// Build request record
 		record := RequestRecord{
-			ID:        strconv.FormatUint(s.nextRequestID.Add(1), 10),
-			Timestamp: start,
-			Method:    r.Method,
-			Path:      r.URL.Path,
-			Query:     r.URL.RawQuery,
-			Headers:   r.Header.Clone(),
-			Body:      requestBody,
+			ID:         strconv.FormatUint(s.nextRequestID.Add(1), 10),
+			Timestamp:  start,
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			Query:      r.URL.RawQuery,
+			Headers:    r.Header.Clone(),
+			Body:       requestBody,
+			ParsedBody: cell.parsed,
 			Response: &ResponseRecord{
 				StatusCode: recorder.statusCode,
 				Headers:    recorder.Header().Clone(),

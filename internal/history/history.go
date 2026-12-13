@@ -8,14 +8,15 @@ import (
 
 // RequestRecord captures details of an HTTP request served by the mock.
 type RequestRecord struct {
-	ID        string          `json:"id"`
-	Timestamp time.Time       `json:"timestamp"`
-	Method    string          `json:"method"`
-	Path      string          `json:"path"`
-	Query     string          `json:"query,omitempty"`
-	Headers   http.Header     `json:"headers"`
-	Body      []byte          `json:"body,omitempty"`
-	Response  *ResponseRecord `json:"response,omitempty"`
+	ID         string          `json:"id"`
+	Timestamp  time.Time       `json:"timestamp"`
+	Method     string          `json:"method"`
+	Path       string          `json:"path"`
+	Query      string          `json:"query,omitempty"`
+	Headers    http.Header     `json:"headers"`
+	Body       []byte          `json:"body,omitempty"`
+	ParsedBody any             `json:"-"`
+	Response   *ResponseRecord `json:"response,omitempty"`
 }
 
 // ResponseRecord captures details of the HTTP response.
