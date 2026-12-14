@@ -191,6 +191,81 @@ func TestRingBufferConcurrentAccess(t *testing.T) {
 }
 
 /*
+Scenario: Sequence numbers are monotonic and independent of timestamps
+Given a ring buffer with capacity 3
+When records sharing the same timestamp are added repeatedly
+Then each record receives a unique, increasing Seq assigned under the write lock
+
+Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+*/
+func TestRingBufferAssignsMonotonicSequence(t *testing.T) {
+	t.Parallel()
+
+	rb := NewRingBuffer(3)
+	sameTS := time.UnixMilli(1700000000000)
+
+	var prev uint64
+	for i := 0; i < 3; i++ {
+		seq := rb.Add(RequestRecord{ID: string(rune('a' + i)), Timestamp: sameTS})
+		require.Greater(t, seq, prev, "Seq must strictly increase")
+		prev = seq
+	}
+
+	records := rb.GetAll()
+	require.Len(t, records, 3)
+	for i := 1; i < len(records); i++ {
+		assert.Greater(t, records[i].Seq, records[i-1].Seq, "stored Seq must increase with commit order")
+	}
+}
+
+/*
+Scenario: Sequence numbers stay unique and increasing after overwrite
+Given a ring buffer with capacity 2
+When more records are added than the capacity
+Then the retained records carry the newest sequences and sequences never repeat
+
+Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+*/
+func TestRingBufferSequenceAfterOverwrite(t *testing.T) {
+	t.Parallel()
+
+	rb := NewRingBuffer(2)
+	for i := 0; i < 5; i++ {
+		rb.Add(RequestRecord{ID: string(rune('0' + i))})
+	}
+
+	records := rb.GetAll()
+	require.Len(t, records, 2)
+	assert.Equal(t, "3", records[0].ID, "oldest retained record should be the third added")
+	assert.Equal(t, "4", records[1].ID)
+	assert.Less(t, records[0].Seq, records[1].Seq)
+	assert.Equal(t, uint64(4), records[0].Seq, "overwrite must not reuse sequences")
+	assert.Equal(t, uint64(5), records[1].Seq)
+}
+
+/*
+Scenario: Clearing does not reuse sequence numbers
+Given a ring buffer with records
+When Clear is called and a new record is added
+Then the new record's sequence continues from the pre-clear counter
+
+Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+*/
+func TestRingBufferClearKeepsSequenceMonotonic(t *testing.T) {
+	t.Parallel()
+
+	rb := NewRingBuffer(5)
+	first := rb.Add(RequestRecord{ID: "1"})
+	second := rb.Add(RequestRecord{ID: "2"})
+	require.Equal(t, first+1, second)
+
+	rb.Clear()
+	third := rb.Add(RequestRecord{ID: "3"})
+	assert.Greater(t, third, second, "Clear must not reset the sequence counter")
+	assert.Equal(t, second+1, third)
+}
+
+/*
 Scenario: Request record with response data
 Given a request record containing a response
 When fields are inspected

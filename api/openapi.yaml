@@ -63,22 +63,74 @@ paths:
       summary: Retrieve request history
       description: |
         Returns a list of requests that have been processed by the mock server,
-        optionally filtered by path, method, time range, etc.
+        ordered by the monotonic `seq` (newest first by default) and optionally
+        filtered by path, method, protocol, response code, body/query fields,
+        and time range. Malformed parameters are rejected with HTTP 400.
       parameters:
         - name: path
           in: query
-          description: Filter by request path
+          description: Filter by the exact recorded path
+          schema:
+            type: string
+        - name: path_glob
+          in: query
+          description: Filter by glob against the resolved path (`*` matches any characters including `/`)
+          schema:
+            type: string
+        - name: path_prefix
+          in: query
+          description: Filter by the resolved path prefix
           schema:
             type: string
         - name: method
           in: query
-          description: Filter by HTTP method (GET, POST, etc.)
+          description: Filter by HTTP method, or `async` for AsyncAPI exchanges
           schema:
             type: string
-            enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+            enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, async]
+        - name: protocol
+          in: query
+          description: Filter by transport protocol
+          schema:
+            type: string
+            enum: [http, ws, signalr]
+        - name: response_code
+          in: query
+          description: Filter by recorded response status code
+          schema:
+            type: integer
+        - name: body.<field>
+          in: query
+          description: |
+            Filter by a body field. JSON bodies use a dotted path
+            (`body.items.id`); form-urlencoded bodies use the literal key after
+            `body.`.
+          schema:
+            type: string
+        - name: query.<field>
+          in: query
+          description: Filter by a raw request query field value
+          schema:
+            type: string
+        - name: order
+          in: query
+          description: Sort by sequence, newest first when omitted
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: from_seq
+          in: query
+          description: |
+            Exclusive sequence cursor. `order=asc` returns records with
+            `seq > from_seq`; `order=desc` returns records with `seq < from_seq`.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
         - name: limit
           in: query
-          description: Maximum number of records to return (default 1000, max 1000)
+          description: Maximum number of records to return (default 1000, max 1000). Values below 1 or above 1000 are normalized to 1000; non-numeric values are rejected with HTTP 400.
           schema:
             type: integer
             minimum: 1
@@ -86,21 +138,23 @@ paths:
             default: 1000
         - name: offset
           in: query
-          description: Offset for pagination
+          description: Offset for pagination within the ordered result. Negative values are normalized to 0; non-numeric values are rejected with HTTP 400.
           schema:
             type: integer
             minimum: 0
             default: 0
         - name: time_from
           in: query
-          description: Filter requests from this timestamp (milliseconds since epoch)
+          description: Filter requests from this timestamp (milliseconds since epoch, inclusive)
           schema:
             type: integer
+            format: int64
         - name: time_till
           in: query
-          description: Filter requests until this timestamp (milliseconds since epoch)
+          description: Filter requests until this timestamp (milliseconds since epoch, inclusive)
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: Request history retrieved successfully
@@ -108,6 +162,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RequestHistoryResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
   /events:
     post:
       operationId: fireEvent
@@ -406,6 +462,10 @@ components:
     RequestHistoryItem:
       type: object
       properties:
+        seq:
+          type: integer
+          format: int64
+          description: Monotonic commit-time sequence used for ordering and paging
         ts:
           type: integer
           description: Timestamp in milliseconds since epoch
@@ -414,7 +474,19 @@ components:
           description: Full request URL
         method:
           type: string
-          description: HTTP method
+          description: HTTP method, or `async` for AsyncAPI exchanges
+        protocol:
+          type: string
+          description: Transport protocol (`http`, `ws`, or `signalr`)
+        direction:
+          type: string
+          description: Exchange direction (`in` for inbound, `out` for server pushes)
+        resolvedPath:
+          type: string
+          description: Concrete request path with path parameters substituted; omitted when equal to the route path
+        responseCode:
+          type: integer
+          description: Recorded response status code (0 when no response was recorded)
         body:
           oneOf: 
             - type: string

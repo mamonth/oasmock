@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -25,4 +26,18 @@ func addressParams(r *http.Request) map[string]string {
 		}
 	}
 	return params
+}
+
+// resolvePathPattern substitutes {name} placeholders in a route pattern with
+// their captured values, yielding the concrete path a client used. It returns
+// the pattern unchanged when no parameters are supplied.
+func resolvePathPattern(pattern string, params map[string]string) string {
+	if len(params) == 0 || !strings.Contains(pattern, "{") {
+		return pattern
+	}
+	resolved := pattern
+	for key, value := range params {
+		resolved = strings.ReplaceAll(resolved, "{"+key+"}", value)
+	}
+	return resolved
 }

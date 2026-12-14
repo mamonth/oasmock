@@ -8,13 +8,27 @@ import (
 
 // RequestRecord captures details of an HTTP request served by the mock.
 type RequestRecord struct {
-	ID         string          `json:"id"`
-	Timestamp  time.Time       `json:"timestamp"`
-	Method     string          `json:"method"`
-	Path       string          `json:"path"`
-	Query      string          `json:"query,omitempty"`
-	Headers    http.Header     `json:"headers"`
-	Body       []byte          `json:"body,omitempty"`
+	ID        string    `json:"id"`
+	Seq       uint64    `json:"seq"`
+	Timestamp time.Time `json:"timestamp"`
+	Method    string    `json:"method"`
+	Path      string    `json:"path"`
+	// Protocol is the transport that produced the exchange ("http", "ws" or
+	// "signalr"). It is empty for legacy records created before protocols were
+	// tracked.
+	Protocol string `json:"protocol,omitempty"`
+	// Direction is "in" for client-originated exchanges and "out" for
+	// server-initiated pushes.
+	Direction string `json:"direction,omitempty"`
+	// ResolvedPath is the concrete request path (path parameters substituted)
+	// when it differs from Path, which keeps the route pattern for async
+	// records.
+	ResolvedPath string      `json:"resolvedPath,omitempty"`
+	Query        string      `json:"query,omitempty"`
+	Headers      http.Header `json:"headers"`
+	Body         []byte      `json:"body,omitempty"`
+	// ParsedBody is the typed request-body parse captured during handling. It
+	// is not serialized directly; history output derives from it.
 	ParsedBody any             `json:"-"`
 	Response   *ResponseRecord `json:"response,omitempty"`
 }
@@ -35,6 +49,10 @@ type RingBuffer struct {
 	tail    int // index where next record will be inserted
 	size    int
 	count   int
+	// nextSeq is the monotonic sequence counter assigned to records at commit
+	// time. It is intentionally not reset by Clear so a cursor can never alias
+	// an older record.
+	nextSeq uint64
 }
 
 // NewRingBuffer creates a new ring buffer with the given capacity.
@@ -45,13 +63,17 @@ func NewRingBuffer(capacity int) *RingBuffer {
 	}
 }
 
-// Add adds a request record to the buffer, overwriting the oldest if full.
-func (b *RingBuffer) Add(r RequestRecord) {
+// Add adds a request record to the buffer, overwriting the oldest if full. It
+// assigns and returns the record's monotonic sequence number under the write
+// lock so sequence assignment and commit order are one atomic step.
+func (b *RingBuffer) Add(r RequestRecord) uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.size == 0 {
-		return
+		return 0
 	}
+	b.nextSeq++
+	r.Seq = b.nextSeq
 	b.records[b.tail] = r
 	b.tail = (b.tail + 1) % b.size
 	if b.count < b.size {
@@ -60,6 +82,7 @@ func (b *RingBuffer) Add(r RequestRecord) {
 		// buffer full, move head forward
 		b.head = (b.head + 1) % b.size
 	}
+	return r.Seq
 }
 
 // GetAll returns all records in chronological order (oldest first).

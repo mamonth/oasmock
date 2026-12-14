@@ -33,9 +33,11 @@ func (a *httpProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHand
 		}
 
 		out, err := handler.HandleMessage(r.Context(), InboundMessage{
-			Payload:    body,
-			Headers:    headers,
-			PathParams: addressParams(r),
+			Payload:      body,
+			Headers:      headers,
+			PathParams:   addressParams(r),
+			Protocol:     asyncapi.ProtocolHTTP,
+			ResolvedPath: r.URL.Path,
 		})
 		if err != nil {
 			writeJSONErrorf(w, http.StatusInternalServerError, "failed to render message: %v", err)

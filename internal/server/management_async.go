@@ -156,13 +156,18 @@ func (s *Server) pushToChannel(channel, connectionID string, payload []byte) {
 			if candidate.ConnectionID != connectionID {
 				continue
 			}
+			s.engine.recordOutbound(candidate.Protocol, channel, payload)
 			s.hubMgr.PushTo(candidate, channel, payload)
 			return
 		}
 		return
 	}
+	candidates := s.hubMgr.Candidates(channel)
 	s.hubMgr.SignalRPush(channel, payload)
 	s.hubMgr.WSBroadcast(channel, payload)
+	for _, candidate := range candidates {
+		s.engine.recordOutbound(candidate.Protocol, channel, payload)
+	}
 }
 
 // handleAsyncConsumers lists active consumers per channel (RS.AMG.8-9) or

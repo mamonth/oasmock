@@ -33,6 +33,12 @@ func (b *eventBus) setObserver(observer func(env manageEnvelope)) {
 	b.delivery.setObserver(observer)
 }
 
+// setOutboundRecorder installs the outbound-push history recorder on the
+// delivery engine (RS.ATM.20).
+func (b *eventBus) setOutboundRecorder(record func(protocol, address string, payload []byte)) {
+	b.delivery.setOutboundRecorder(record)
+}
+
 // newEventBus wires a broker whose delivery goes through the messageDelivery
 // engine, plus an interval scheduler.
 func newEventBus(renderer MessageRenderer, bus ConsumerBus, verbose bool) *eventBus {

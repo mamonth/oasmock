@@ -395,9 +395,15 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 			a.hooks.Connect(channel, id, info)
 		}
 
+		resolvedPath := resolvePathPattern(mapping.Path, addressParams(r))
 		// Receive-operation emission on connect (RS.ASP.7).
 		if mapping.Action == "receive" {
-			out, herr := handler.HandleMessage(r.Context(), InboundMessage{ConnectionID: id, PathParams: addressParams(r)})
+			out, herr := handler.HandleMessage(r.Context(), InboundMessage{
+				ConnectionID: id,
+				PathParams:   addressParams(r),
+				Protocol:     asyncapi.ProtocolWS,
+				ResolvedPath: resolvedPath,
+			})
 			if herr == nil && out != nil {
 				wr.write(out)
 			}
@@ -425,6 +431,8 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				Payload:      payload,
 				ConnectionID: id,
 				PathParams:   addressParams(r),
+				Protocol:     asyncapi.ProtocolWS,
+				ResolvedPath: resolvedPath,
 			}
 			if a.hooks.Receive != nil {
 				a.hooks.Receive(channel, in)

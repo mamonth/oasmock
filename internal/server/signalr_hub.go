@@ -41,11 +41,59 @@ type signalRHub struct {
 
 	// conns owns tokens, connections and open streams.
 	conns *signalRConnRegistry
+
+	// record, when set, records inbound exchanges in request history with
+	// protocol="signalr" (RS.ATM.22).
+	record exchangeRecorder
 }
+
+// exchangeRecorder records a transport-level exchange. It is the narrow hook
+// the SignalR hub uses so it never depends on the Server or the history store.
+type exchangeRecorder func(in InboundMessage, address string, status int, responseBody []byte)
 
 // setHooks wires built-in trigger and lifecycle callbacks into the hub.
 func (h *signalRHub) setHooks(hooks builtInHooks) {
 	h.hooks = hooks
+}
+
+// setExchangeRecorder installs the inbound exchange recorder.
+func (h *signalRHub) setExchangeRecorder(record exchangeRecorder) {
+	h.record = record
+}
+
+// recordInbound records a successful inbound SignalR exchange. It is a no-op
+// when no recorder is installed.
+func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payload []byte, responseBody []byte) {
+	if h.record == nil {
+		return
+	}
+	headers := make(map[string]string, len(sc.headers))
+	for k, v := range sc.headers {
+		if len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+	h.record(InboundMessage{
+		Payload:      payload,
+		Headers:      headers,
+		ConnectionID: sc.id,
+		Protocol:     asyncapi.ProtocolSignalR,
+		ResolvedPath: sc.path,
+	}, address, 200, responseBody)
+}
+
+// signalRExchangePayload returns the JSON payload of an inbound invocation: a
+// single argument directly, an array for several, or an empty object.
+func signalRExchangePayload(args []any) []byte {
+	if len(args) == 1 {
+		data, _ := json.Marshal(args[0])
+		return data
+	}
+	if len(args) > 1 {
+		data, _ := json.Marshal(args)
+		return data
+	}
+	return []byte("{}")
 }
 
 // signalRConnection is a single SignalR client connection.

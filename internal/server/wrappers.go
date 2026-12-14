@@ -64,8 +64,8 @@ func newHistoryRingBufferStore(buffer *history.RingBuffer) *historyRingBufferSto
 	return &historyRingBufferStore{buffer: buffer}
 }
 
-func (s *historyRingBufferStore) Add(record RequestRecord) {
-	s.buffer.Add(record)
+func (s *historyRingBufferStore) Add(record RequestRecord) uint64 {
+	return s.buffer.Add(record)
 }
 
 func (s *historyRingBufferStore) GetAll() []RequestRecord {

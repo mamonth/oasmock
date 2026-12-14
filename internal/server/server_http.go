@@ -15,6 +15,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
+	"github.com/mamonth/oasmock/internal/asyncapi"
 	"github.com/mamonth/oasmock/internal/eventbus"
 	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/runtime"
@@ -329,14 +330,17 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 
 		// Build request record
 		record := RequestRecord{
-			ID:         strconv.FormatUint(s.nextRequestID.Add(1), 10),
-			Timestamp:  start,
-			Method:     r.Method,
-			Path:       r.URL.Path,
-			Query:      r.URL.RawQuery,
-			Headers:    r.Header.Clone(),
-			Body:       requestBody,
-			ParsedBody: cell.parsed,
+			ID:           strconv.FormatUint(s.nextRequestID.Add(1), 10),
+			Timestamp:    start,
+			Method:       r.Method,
+			Path:         r.URL.Path,
+			Protocol:     asyncapi.ProtocolHTTP,
+			Direction:    "in",
+			ResolvedPath: r.URL.Path,
+			Query:        r.URL.RawQuery,
+			Headers:      r.Header.Clone(),
+			Body:         requestBody,
+			ParsedBody:   cell.parsed,
 			Response: &ResponseRecord{
 				StatusCode: recorder.statusCode,
 				Headers:    recorder.Header().Clone(),

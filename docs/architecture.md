@@ -293,11 +293,11 @@ flowchart LR
 - **Key Files**:
   - `history.go` - Ring buffer implementation
 - **Key Types**:
-  - `RequestRecord` - HTTP request details (method, path, headers, body)
+  - `RequestRecord` - Exchange details (method, path, headers, body) plus the monotonic `Seq`, `Protocol`, `Direction` and `ResolvedPath` metadata
   - `ResponseRecord` - HTTP response details (status, headers, body, duration)
   - `RingBuffer` - Fixed-size circular buffer
 - **Operations**:
-  - `Add(record)` - Add request record (overwrites oldest when full)
+  - `Add(record RequestRecord) uint64` - Add request record (overwrites oldest when full), assigning and returning the monotonic `Seq`; the counter is not reset by `Clear`
   - `GetAll() []RequestRecord` - Get all records (chronological)
   - `Count() int` - Current record count
   - `Capacity() int` - Buffer capacity
@@ -600,7 +600,7 @@ type StateStore interface {
 
 // HistoryStore stores request history records
 type HistoryStore interface {
-    Add(record RequestRecord)
+    Add(record RequestRecord) uint64
     GetAll() []RequestRecord
     Count() int
     Capacity() int

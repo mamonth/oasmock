@@ -27,9 +27,25 @@ type messageDelivery struct {
 	// observer, when set, is invoked with push envelopes so the management
 	// stream can mirror deliveries (RS.AMG.25).
 	observer func(env manageEnvelope)
+	// recordOutbound, when set, records each delivered server-initiated push in
+	// request history with direction="out" (RS.ATM.20).
+	recordOutbound func(protocol, address string, payload []byte)
 	// done is closed on shutdown so pending delayed emissions no longer run.
 	done    chan struct{}
 	stopOne sync.Once
+}
+
+// setOutboundRecorder installs the outbound-push history recorder.
+func (d *messageDelivery) setOutboundRecorder(record func(protocol, address string, payload []byte)) {
+	d.recordOutbound = record
+}
+
+// recordPush records a delivered outbound push, if a recorder is installed.
+func (d *messageDelivery) recordPush(protocol, address string, payload []byte) {
+	if d.recordOutbound == nil {
+		return
+	}
+	d.recordOutbound(protocol, address, payload)
 }
 
 // newMessageDelivery wires a delivery engine over a renderer and consumer bus.
@@ -200,14 +216,17 @@ func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examp
 				continue
 			}
 			d.notifyPush(addr, target.ConnectionID, body)
+			d.recordPush(target.Protocol, addr, body)
 			d.bus.PushTo(*target, addr, body)
 			continue
 		}
 		if len(connection) == 0 {
-			// Broadcast fast path (RS.EXT.25).
+			// Broadcast fast path (RS.EXT.25). Record one outbound exchange per
+			// consumer transport actually reached.
 			d.notifyPush(addr, "", body)
 			d.bus.SignalRPush(addr, body)
 			d.bus.WSBroadcast(addr, body)
+			d.recordBroadcast(addr, body)
 			continue
 		}
 		// Per-connection partition: evaluate the connection bucket against each
@@ -218,6 +237,7 @@ func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examp
 				continue
 			}
 			d.notifyPush(addr, candidate.ConnectionID, body)
+			d.recordPush(candidate.Protocol, addr, body)
 			d.bus.PushTo(candidate, addr, body)
 		}
 	}
@@ -234,6 +254,15 @@ func (d *messageDelivery) deliverPeriodic(address, prefix string, spec *loader.M
 	d.notifyPush(address, "", body)
 	d.bus.SignalRPush(address, body)
 	d.bus.WSBroadcast(address, body)
+	d.recordBroadcast(address, body)
+}
+
+// recordBroadcast records one outbound push per consumer transport reached by
+// a broadcast delivery.
+func (d *messageDelivery) recordBroadcast(address string, body []byte) {
+	for _, candidate := range d.bus.Candidates(address) {
+		d.recordPush(candidate.Protocol, address, body)
+	}
 }
 
 // notifyPush emits a push envelope to the management observer (RS.AMG.25).

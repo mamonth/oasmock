@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -964,6 +965,11 @@ func TestHandleGetRequests(t *testing.T) {
 			Body:      []byte(``),
 		},
 	}
+	// Sequence numbers increase with timestamp so descending default order is
+	// deterministic (RS.MAPI.40).
+	for i := range testRecords {
+		testRecords[i].Seq = uint64(i + 1)
+	}
 
 	tests := []struct {
 		name       string
@@ -973,8 +979,15 @@ func TestHandleGetRequests(t *testing.T) {
 		wantPath   string // check first result if applicable
 	}{
 		{
-			name:       "no filters returns all",
+			name:       "no filters returns newest first",
 			query:      "",
+			wantCount:  5,
+			wantMethod: "DELETE",
+			wantPath:   "/users/456",
+		},
+		{
+			name:       "explicit ascending returns oldest first",
+			query:      "order=asc",
 			wantCount:  5,
 			wantMethod: "GET",
 			wantPath:   "/users",
@@ -983,7 +996,7 @@ func TestHandleGetRequests(t *testing.T) {
 			name:       "filter by path",
 			query:      "path=/users",
 			wantCount:  2, // GET /users, POST /users (PUT /users/123 has different path)
-			wantMethod: "GET",
+			wantMethod: "POST",
 			wantPath:   "/users",
 		},
 		{
@@ -991,7 +1004,7 @@ func TestHandleGetRequests(t *testing.T) {
 			query:      "method=GET",
 			wantCount:  2, // GET /users, GET /products
 			wantMethod: "GET",
-			wantPath:   "/users",
+			wantPath:   "/products",
 		},
 		{
 			name:       "filter by path and method",
@@ -1004,36 +1017,36 @@ func TestHandleGetRequests(t *testing.T) {
 			name:       "filter by time_from",
 			query:      "time_from=" + strconv.FormatInt(now.Add(-45*time.Minute).UnixMilli(), 10),
 			wantCount:  3, // records from -30m, -15m, -5m
-			wantMethod: "GET",
-			wantPath:   "/products",
+			wantMethod: "DELETE",
+			wantPath:   "/users/456",
 		},
 		{
 			name:       "filter by time_till",
 			query:      "time_till=" + strconv.FormatInt(now.Add(-20*time.Minute).UnixMilli(), 10),
 			wantCount:  3, // records from -2h, -1h, -30m
 			wantMethod: "GET",
-			wantPath:   "/users",
+			wantPath:   "/products",
 		},
 		{
 			name:       "pagination with offset and limit",
 			query:      "offset=1&limit=2",
 			wantCount:  2,
-			wantMethod: "POST", // second record
-			wantPath:   "/users",
+			wantMethod: "PUT", // second record in descending order
+			wantPath:   "/users/123",
 		},
 		{
 			name:       "limit exceeds max",
 			query:      "limit=1500",
-			wantCount:  5, // limit capped at 1000 (RS.MAPI.12)
-			wantMethod: "GET",
-			wantPath:   "/users",
+			wantCount:  5, // cap covered by TestRequestHistory_LimitCappedToMax
+			wantMethod: "DELETE",
+			wantPath:   "/users/456",
 		},
 		{
 			name:       "negative offset",
 			query:      "offset=-10",
 			wantCount:  5, // offset clamped to 0
-			wantMethod: "GET",
-			wantPath:   "/users",
+			wantMethod: "DELETE",
+			wantPath:   "/users/456",
 		},
 	}
 
@@ -1047,9 +1060,11 @@ func TestHandleGetRequests(t *testing.T) {
 
 			// Create server with mock history store
 			server, _, _, _ := newMockedServerWithGeneratedMocks(t, config)
-			// Replace history store with generated mock
+			// Replace history store with generated mock. Clone the fixture so
+			// the in-place sort in each parallel subtest cannot race.
+			records := slices.Clone(testRecords)
 			mockHistoryStore := NewMockHistoryStore(ctrl)
-			mockHistoryStore.EXPECT().GetAll().Return(testRecords)
+			mockHistoryStore.EXPECT().GetAll().Return(records)
 			server.historyStore = mockHistoryStore
 			server.deps.HistoryStore = mockHistoryStore
 
@@ -1178,7 +1193,9 @@ func TestFilterRecords(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			filtered := filterRecords(records, tt.query)
+			parsed, err := parseRequestQuery(tt.query)
+			require.NoError(t, err)
+			filtered := filterRecords(records, parsed.predicates)
 			assert.Len(t, filtered, len(tt.wantIdx), "filtered record count mismatch")
 			for i, idx := range tt.wantIdx {
 				assert.Equal(t, records[idx].ID, filtered[i].ID, "record ID mismatch at position %d", i)
