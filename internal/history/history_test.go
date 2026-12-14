@@ -196,7 +196,7 @@ Given a ring buffer with capacity 3
 When records sharing the same timestamp are added repeatedly
 Then each record receives a unique, increasing Seq assigned under the write lock
 
-Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+Related spec scenarios: RS.MAPI.53, RS.MAPI.48
 */
 func TestRingBufferAssignsMonotonicSequence(t *testing.T) {
 	t.Parallel()
@@ -224,7 +224,7 @@ Given a ring buffer with capacity 2
 When more records are added than the capacity
 Then the retained records carry the newest sequences and sequences never repeat
 
-Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+Related spec scenarios: RS.MAPI.53, RS.MAPI.48
 */
 func TestRingBufferSequenceAfterOverwrite(t *testing.T) {
 	t.Parallel()
@@ -249,7 +249,7 @@ Given a ring buffer with records
 When Clear is called and a new record is added
 Then the new record's sequence continues from the pre-clear counter
 
-Related spec scenarios: RS.MAPI.40, RS.MAPI.48
+Related spec scenarios: RS.MAPI.53, RS.MAPI.48
 */
 func TestRingBufferClearKeepsSequenceMonotonic(t *testing.T) {
 	t.Parallel()

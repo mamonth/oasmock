@@ -966,7 +966,7 @@ func TestHandleGetRequests(t *testing.T) {
 		},
 	}
 	// Sequence numbers increase with timestamp so descending default order is
-	// deterministic (RS.MAPI.40).
+	// deterministic (RS.MAPI.53).
 	for i := range testRecords {
 		testRecords[i].Seq = uint64(i + 1)
 	}

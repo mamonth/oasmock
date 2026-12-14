@@ -138,7 +138,7 @@ Given the documented GET /requests query parameters and RequestHistoryItem schem
 When the spec-sync guard inspects api/openapi.yaml
 Then every supported filter, paging, and item field is documented with the expected shape
 
-Related spec scenarios: RS.MAPI.7, RS.MAPI.13, RS.MAPI.40, RS.MAPI.42, RS.MAPI.43, RS.MAPI.44, RS.MAPI.45, RS.MAPI.46, RS.MAPI.47, RS.MAPI.51, RS.MAPI.52
+Related spec scenarios: RS.MAPI.7, RS.MAPI.13, RS.MAPI.53, RS.MAPI.55, RS.MAPI.43, RS.MAPI.44, RS.MAPI.45, RS.MAPI.46, RS.MAPI.47, RS.MAPI.51, RS.MAPI.52
 */
 func TestControlAPISpecSync_RequestHistoryContract(t *testing.T) {
 	t.Parallel()

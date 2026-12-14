@@ -55,7 +55,7 @@ Given records on multi-segment resolved paths
 When a path_glob whose '*' crosses '/' is applied
 Then only the matching resolved paths are returned
 
-Related spec scenarios: RS.MAPI.42
+Related spec scenarios: RS.MAPI.55
 */
 func TestRequestHistory_PathGlob(t *testing.T) {
 	t.Parallel()
@@ -437,7 +437,7 @@ Given records added at the same millisecond
 When order is omitted
 Then results are ordered by descending seq
 
-Related spec scenarios: RS.MAPI.40
+Related spec scenarios: RS.MAPI.53
 */
 func TestRequestHistory_DefaultDescendingOrder(t *testing.T) {
 	t.Parallel()
@@ -459,7 +459,7 @@ Given records added at the same millisecond
 When order=asc
 Then results are ordered by ascending seq
 
-Related spec scenarios: RS.MAPI.41
+Related spec scenarios: RS.MAPI.54
 */
 func TestRequestHistory_AscendingOrder(t *testing.T) {
 	t.Parallel()

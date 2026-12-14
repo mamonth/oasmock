@@ -65,7 +65,7 @@ func parseRequestQuery(values url.Values) (requestQuery, error) {
 	return query, nil
 }
 
-// parseOrder validates the order parameter (default desc, RS.MAPI.40/41).
+// parseOrder validates the order parameter (default desc, RS.MAPI.53/54).
 func parseOrder(raw string) (string, error) {
 	switch raw {
 	case "", "desc":
