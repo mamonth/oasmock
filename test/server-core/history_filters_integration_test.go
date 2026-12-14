@@ -198,7 +198,7 @@ Given a server with PUT and DELETE routes on /accounts/{accountId}/orders
 When history is queried with path_glob and order=asc&from_seq paging
 Then both methods are selected and pages neither lose nor duplicate records
 
-Related spec scenarios: RS.MAPI.40, RS.MAPI.41, RS.MAPI.42, RS.MAPI.48
+Related spec scenarios: RS.MAPI.53, RS.MAPI.54, RS.MAPI.55, RS.MAPI.48
 */
 func TestHistoryGlobCursorPaging(t *testing.T) {
 	if testing.Short() {
@@ -278,7 +278,7 @@ Given more than ten requests to the same route
 When history is requested with order=desc&limit=10
 Then the ten newest records are returned newest first
 
-Related spec scenarios: RS.MAPI.7, RS.MAPI.40
+Related spec scenarios: RS.MAPI.7, RS.MAPI.53
 */
 func TestHistoryDescendingNewestPage(t *testing.T) {
 	if testing.Short() {

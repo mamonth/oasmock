@@ -45,11 +45,11 @@ The request history SHALL include timestamp, URL, method, headers, parsed body, 
 ### Requirement: Request history ordering and cursor
 History results SHALL be ordered by the monotonic `seq`, and `from_seq` SHALL be an exclusive direction-aware cursor.
 
-#### Scenario RS.MAPI.40: Default ordering returns newest first
+#### Scenario RS.MAPI.53: Default ordering returns newest first
 - **WHEN** `order` is omitted
 - **THEN** results are returned in descending `seq` order (newest first)
 
-#### Scenario RS.MAPI.41: Explicit ascending order
+#### Scenario RS.MAPI.54: Explicit ascending order
 - **WHEN** `order=asc`
 - **THEN** results are returned in ascending `seq` order (oldest first)
 
@@ -60,7 +60,7 @@ History results SHALL be ordered by the monotonic `seq`, and `from_seq` SHALL be
 ### Requirement: Request history path filters
 History SHALL support glob and prefix path filters matching the resolved request path.
 
-#### Scenario RS.MAPI.42: Filtering by path glob
+#### Scenario RS.MAPI.55: Filtering by path glob
 - **WHEN** a `path_glob` query parameter is provided
 - **THEN** the server returns only records whose resolved path matches the glob, where `*` matches any characters including `/`
 
