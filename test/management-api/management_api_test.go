@@ -487,3 +487,100 @@ func TestManagementAPITTLDebugLog(t *testing.T) {
 		return strings.Contains(stderr.String(), "Removed expired dynamic example")
 	}, 4*time.Second, 100*time.Millisecond, "expected debug log about removed expired example")
 }
+
+/*
+Scenario: Managing state through the management API
+Given a running server
+When a fresh store is listed, then state is written, read, listed and cleared through /_mock/state, and an oversized write is attempted
+Then the fresh store has no namespaces, the nested value round-trips, the namespace and all-state views reflect it, clearing empties it, and the oversized write is rejected with 413 without mutating state
+
+Related spec scenarios: RS.MAPI.56, RS.MAPI.57, RS.MAPI.58, RS.MAPI.59, RS.MAPI.60, RS.MAPI.61, RS.MAPI.62
+*/
+func TestManagementAPIState(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	t.Parallel()
+
+	cmd, _, port := clihelper.Cmd(t).SetSchema("../_shared/resources/test-state.yaml", "").Run()
+	defer clihelper.StopServer(t, cmd)
+
+	if !clihelper.WaitForServer(t, port, 2*time.Second) {
+		t.Fatal("server did not start within timeout")
+	}
+	base := fmt.Sprintf("http://localhost:%d/_mock/state", port)
+
+	// A fresh store exposes no namespaces: the "" key is not invented.
+	freshResp, freshErr := http.Get(base)
+	require.NoError(t, freshErr, "failed to GET all state on a fresh store")
+	defer freshResp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, freshResp.StatusCode)
+	var freshBody struct {
+		Data map[string]map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(freshResp.Body).Decode(&freshBody))
+	assert.Empty(t, freshBody.Data, "fresh store has no namespaces")
+
+	// Write to the empty namespace (trailing slash).
+	resp, err := http.Post(base+"/", "application/json",
+		strings.NewReader(`{"key":"orders.account-1","value":[{"id":1},{"id":2}]}`))
+	require.NoError(t, err, "failed to POST state")
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode, "expected POST status 200")
+
+	// Read the namespace back.
+	resp, err = http.Get(base + "/")
+	require.NoError(t, err, "failed to GET namespace state")
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var nsBody struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&nsBody))
+	orders, ok := nsBody.Data["orders"].(map[string]any)
+	require.True(t, ok, "orders must be a nested object")
+	arr, ok := orders["account-1"].([]any)
+	require.True(t, ok, "orders.account-1 must be an array")
+	assert.Len(t, arr, 2, "expected the stored array")
+
+	// List all state includes the empty namespace under the "" key.
+	resp, err = http.Get(base)
+	require.NoError(t, err, "failed to GET all state")
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var allBody struct {
+		Data map[string]map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&allBody))
+	assert.Contains(t, allBody.Data, "", "empty prefix serialized under the empty key")
+
+	// An oversized write is rejected with 413 and does not mutate state.
+	oversized := fmt.Sprintf(`{"key":"big","value":"%s"}`, strings.Repeat("a", (1<<20)+100))
+	resp, err = http.Post(base+"/", "application/json", strings.NewReader(oversized))
+	require.NoError(t, err, "failed to POST oversized state")
+	defer resp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, "expected 413")
+
+	resp, err = http.Get(base + "/")
+	require.NoError(t, err, "failed to GET state after oversized write")
+	defer resp.Body.Close() //nolint:errcheck
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&nsBody))
+	assert.NotContains(t, nsBody.Data, "big", "oversized write must not mutate state")
+
+	// Clear the empty namespace.
+	delReq, err := http.NewRequest(http.MethodDelete, base+"/", nil)
+	require.NoError(t, err)
+	delResp, err := http.DefaultClient.Do(delReq)
+	require.NoError(t, err, "failed to DELETE namespace state")
+	defer delResp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, delResp.StatusCode)
+
+	resp, err = http.Get(base + "/")
+	require.NoError(t, err, "failed to GET state after clear")
+	defer resp.Body.Close() //nolint:errcheck
+	var cleared struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cleared))
+	assert.Empty(t, cleared.Data, "namespace cleared")
+}

@@ -164,6 +164,88 @@ paths:
                 $ref: '#/components/schemas/RequestHistoryResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
+  /state:
+    get:
+      operationId: listState
+      summary: List all state namespaces
+      description: |
+        Returns every state namespace keyed by namespace. The empty prefix is
+        serialized under the empty-string key.
+      responses:
+        '200':
+          description: All state keyed by namespace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllStateResponse'
+    delete:
+      operationId: clearAllState
+      summary: Clear all state
+      description: Removes every namespace and every state key.
+      responses:
+        '200':
+          description: All state cleared
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncActionResponse'
+  /state/{namespace}:
+    parameters:
+      - name: namespace
+        in: path
+        required: true
+        description: |
+          Raw schema prefix (e.g. `/v1`). The empty prefix is addressed by the
+          trailing-slash form `/_mock/state/` (an empty catch-all remainder), so
+          this parameter may be the empty string.
+        schema:
+          type: string
+    get:
+      operationId: getStateNamespace
+      summary: Read one namespace's state
+      description: Returns one namespace's key-value state (an empty object when it has no values).
+      responses:
+        '200':
+          description: Namespace state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NamespaceStateResponse'
+    post:
+      operationId: setStateValue
+      summary: Set a state value at a path-aware key
+      description: |
+        Stores a value at a path-aware key in the namespace. An unescaped dot
+        separates nested segments and `\.` denotes a literal dot. For the empty
+        namespace use `/_mock/state/` (trailing slash).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StateWriteRequest'
+      responses:
+        '200':
+          description: Value stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncActionResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+    delete:
+      operationId: clearStateNamespace
+      summary: Clear one namespace's state
+      description: Removes every key in one namespace.
+      responses:
+        '200':
+          description: Namespace cleared
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncActionResponse'
   /events:
     post:
       operationId: fireEvent
@@ -584,6 +666,32 @@ components:
               path:
                 type: string
                 description: Concrete SignalR hub upgrade path (including per-account path-parameter values such as an accountId segment); present on signalr consumers, absent on raw ws consumers
+    NamespaceStateResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          description: The namespace's key-value state
+          additionalProperties: true
+    AllStateResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          description: Every namespace's state keyed by namespace (the empty prefix is the "" key)
+          additionalProperties:
+            type: object
+            additionalProperties: true
+    StateWriteRequest:
+      type: object
+      required:
+        - key
+      properties:
+        key:
+          type: string
+          description: Path-aware state key; an unescaped dot separates nested segments and \. is a literal dot
+        value:
+          description: Arbitrary JSON state value, limited to 1 MiB when encoded
   responses:
     InvalidRequest:
       description: The request is malformed, missing required fields, or references an unknown target
@@ -605,6 +713,12 @@ components:
             $ref: '#/components/schemas/Error'
     NotUpgraded:
       description: The request is a valid GET but did not attempt a WebSocket upgrade
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: The state value exceeds the 1 MiB limit
       content:
         application/json:
           schema:

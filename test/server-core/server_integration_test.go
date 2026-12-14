@@ -769,3 +769,67 @@ operations:
 	default:
 	}
 }
+
+/*
+Scenario: Writing and reading state by a dynamic path key
+Given a schema whose PUT writes orders.{$request.path.accountId} and whose GET reads it back
+When an order is PUT for one account and then GET for the same account
+Then the GET returns the array stored for that account, including when the account id contains a dot
+
+Related spec scenarios: RS.MSC.61, RS.MSC.62, RS.EXT.42, RS.EXT.45
+*/
+func TestServerStateDynamicKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	t.Parallel()
+
+	cmd, _, port := clihelper.Cmd(t).SetSchema("../_shared/resources/test-state.yaml", "").Run()
+	defer clihelper.StopServer(t, cmd)
+
+	if !clihelper.WaitForServer(t, port, 2*time.Second) {
+		t.Fatal("server did not start within timeout")
+	}
+	base := fmt.Sprintf("http://localhost:%d", port)
+
+	putReq, err := http.NewRequest(http.MethodPut, base+"/orders/account-1",
+		strings.NewReader(`{"items":[{"id":1},{"id":2}]}`))
+	require.NoError(t, err)
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	require.NoError(t, err, "failed to PUT order")
+	defer putResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, putResp.StatusCode, "expected PUT status 200")
+
+	getResp, err := http.Get(base + "/orders/account-1")
+	require.NoError(t, err, "failed to GET order")
+	defer getResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, getResp.StatusCode, "expected GET status 200")
+
+	var items []map[string]any
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&items), "failed to decode order")
+	require.Len(t, items, 2, "expected the stored array back")
+	assert.Equal(t, float64(1), items[0]["id"], "first item id")
+	assert.Equal(t, float64(2), items[1]["id"], "second item id")
+
+	// A path parameter value containing a dot must stay a single segment, so the
+	// same PUT → GET round-trip works for "account.1".
+	putReq, err = http.NewRequest(http.MethodPut, base+"/orders/account.1",
+		strings.NewReader(`{"items":[{"id":3}]}`))
+	require.NoError(t, err)
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err = http.DefaultClient.Do(putReq)
+	require.NoError(t, err, "failed to PUT dotted order")
+	defer putResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, putResp.StatusCode, "expected PUT status 200 for a dotted id")
+
+	getResp, err = http.Get(base + "/orders/account.1")
+	require.NoError(t, err, "failed to GET dotted order")
+	defer getResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, getResp.StatusCode, "expected GET status 200 for a dotted id")
+
+	var dottedItems []map[string]any
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&dottedItems), "failed to decode dotted order")
+	require.Len(t, dottedItems, 1, "expected the array stored under the dotted id")
+	assert.Equal(t, float64(3), dottedItems[0]["id"], "dotted id item id")
+}

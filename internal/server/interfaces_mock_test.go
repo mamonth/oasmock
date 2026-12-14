@@ -73,6 +73,30 @@ func (m *MockStateStore) EXPECT() *MockStateStoreMockRecorder {
 	return m.recorder
 }
 
+// ClearAll mocks base method.
+func (m *MockStateStore) ClearAll() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ClearAll")
+}
+
+// ClearAll indicates an expected call of ClearAll.
+func (mr *MockStateStoreMockRecorder) ClearAll() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearAll", reflect.TypeOf((*MockStateStore)(nil).ClearAll))
+}
+
+// ClearNamespace mocks base method.
+func (m *MockStateStore) ClearNamespace(arg0 string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ClearNamespace", arg0)
+}
+
+// ClearNamespace indicates an expected call of ClearNamespace.
+func (mr *MockStateStoreMockRecorder) ClearNamespace(arg0 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearNamespace", reflect.TypeOf((*MockStateStore)(nil).ClearNamespace), arg0)
+}
+
 // Delete mocks base method.
 func (m *MockStateStore) Delete(arg0, arg1 string) {
 	m.ctrl.T.Helper()
@@ -141,6 +165,21 @@ func (m *MockStateStore) Increment(arg0, arg1 string, arg2 float64) (float64, er
 func (mr *MockStateStoreMockRecorder) Increment(arg0, arg1, arg2 interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Increment", reflect.TypeOf((*MockStateStore)(nil).Increment), arg0, arg1, arg2)
+}
+
+// Mutate mocks base method.
+func (m *MockStateStore) Mutate(arg0, arg1 string, arg2 func(interface{}, bool) (interface{}, error)) (interface{}, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Mutate", arg0, arg1, arg2)
+	ret0, _ := ret[0].(interface{})
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Mutate indicates an expected call of Mutate.
+func (mr *MockStateStoreMockRecorder) Mutate(arg0, arg1, arg2 interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Mutate", reflect.TypeOf((*MockStateStore)(nil).Mutate), arg0, arg1, arg2)
 }
 
 // Set mocks base method.

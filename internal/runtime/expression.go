@@ -6,6 +6,8 @@ package runtime
 import (
 	"fmt"
 	"strings"
+
+	"github.com/mamonth/oasmock/internal/statepath"
 )
 
 // Data source names used in runtime expressions (e.g. {$request.path.id}).
@@ -22,60 +24,15 @@ const (
 )
 
 // splitEscapedPath splits a path by dots, respecting escaped dots (\.).
-// Returns the parts with escapes removed.
+// Returns the parts with escapes removed. It delegates to the shared statepath
+// rules so reads resolve exactly what writes store.
 func splitEscapedPath(path string) []string {
-	parts := make([]string, 0)
-	var current strings.Builder
-	escape := false
-
-	for i := 0; i < len(path); i++ {
-		ch := path[i]
-
-		if escape {
-			current.WriteByte(ch)
-			escape = false
-			continue
-		}
-
-		if ch == '\\' {
-			// Check if next char is dot
-			if i+1 < len(path) && path[i+1] == '.' {
-				escape = true
-				continue
-			}
-			current.WriteByte(ch)
-		} else if ch == '.' {
-			parts = append(parts, current.String())
-			current.Reset()
-		} else {
-			current.WriteByte(ch)
-		}
-	}
-
-	if current.Len() > 0 {
-		parts = append(parts, current.String())
-	}
-
-	return parts
+	return statepath.Split(path)
 }
 
 // getNested retrieves a value from a nested map using path parts.
 func getNested(obj any, parts []string) (any, bool) {
-	current := obj
-	for _, part := range parts {
-		switch v := current.(type) {
-		case map[string]any:
-			var ok bool
-			current, ok = v[part]
-			if !ok {
-				return nil, false
-			}
-		default:
-			// Not a map, cannot traverse further
-			return nil, false
-		}
-	}
-	return current, true
+	return statepath.GetParts(obj, parts)
 }
 
 // DataSource represents a source of data for runtime expressions.
@@ -154,26 +111,7 @@ type StateSource struct {
 }
 
 func (s *StateSource) Get(path string) (any, bool) {
-	parts := splitEscapedPath(path)
-	if len(parts) == 0 {
-		return nil, false
-	}
-	// If we have a flat key (single part), look up directly
-	if len(parts) == 1 {
-		if val, ok := s.Data[parts[0]]; ok {
-			return val, true
-		}
-		return nil, false
-	}
-	// For nested path, try to traverse
-	// First part is the top-level key
-	topKey := parts[0]
-	val, ok := s.Data[topKey]
-	if !ok {
-		return nil, false
-	}
-	// Traverse remaining parts
-	return getNested(val, parts[1:])
+	return statepath.Get(s.Data, path)
 }
 
 // ConnectionSource provides access to a consumer connection's context via
@@ -311,22 +249,7 @@ func (c *ChannelSource) Get(path string) (any, bool) {
 
 // getMapNested retrieves a value from a flat or nested map by dot path.
 func getMapNested(data map[string]any, path string) (any, bool) {
-	parts := splitEscapedPath(path)
-	if len(parts) == 0 {
-		return nil, false
-	}
-	if len(parts) == 1 {
-		if val, ok := data[parts[0]]; ok {
-			return val, true
-		}
-		return nil, false
-	}
-	topKey := parts[0]
-	val, ok := data[topKey]
-	if !ok {
-		return nil, false
-	}
-	return getNested(val, parts[1:])
+	return statepath.Get(data, path)
 }
 
 func (e *EnvSource) Get(path string) (any, bool) {
@@ -364,18 +287,38 @@ func (e *evaluator) AddSource(name string, source DataSource) {
 	e.sources[name] = source
 }
 
+// maxExpressionDepth bounds nested {$...} recursion so a pathological
+// expression cannot overflow the stack.
+const maxExpressionDepth = 16
+
 // Evaluate evaluates a runtime expression like "{$request.path.id}".
-// It branches on the expression grammar: format, modifier, source lookup,
-// missing-path defaulting and modifier dispatch.
-//
-//nolint:gocyclo // expression-grammar branches
+// Nested {$...} sub-expressions inside the path are resolved first, so a value
+// derived at runtime can address a state entry (e.g.
+// {$state.orders.{$request.path.accountId}}). It then branches on the
+// expression grammar: format, modifier, source lookup, missing-path defaulting
+// and modifier dispatch.
 func (e *evaluator) Evaluate(expr string) (any, error) {
+	return e.evaluate(expr, 0)
+}
+
+//nolint:gocyclo // expression-grammar branches
+func (e *evaluator) evaluate(expr string, depth int) (any, error) {
+	if depth > maxExpressionDepth {
+		return nil, fmt.Errorf("expression nesting exceeds maximum depth of %d", maxExpressionDepth)
+	}
 	if !strings.HasPrefix(expr, "{$") || !strings.HasSuffix(expr, "}") {
 		return nil, fmt.Errorf("invalid expression format: %s", expr)
 	}
 
 	// Extract inner expression: {$request.path.id} -> request.path.id
 	inner := strings.TrimSuffix(strings.TrimPrefix(expr, "{$"), "}")
+
+	// Resolve nested {$...} sub-expressions before splitting the modifier so a
+	// nested expression also works inside a modifier argument.
+	inner, missing, err := e.resolveNested(inner, depth)
+	if err != nil {
+		return nil, err
+	}
 
 	// Check for modifier
 	var modifier string
@@ -398,19 +341,16 @@ func (e *evaluator) Evaluate(expr string) (any, error) {
 		return nil, fmt.Errorf("unknown data source: %s", sourceName)
 	}
 
+	// A nested expression that resolved to nothing makes the whole path
+	// unresolved: apply the missing-path behavior rather than reading a
+	// half-built path.
+	if missing {
+		return e.missingValue(modifier)
+	}
+
 	value, found := source.Get(path)
 	if !found {
-		// Apply default modifier if present and value not found
-		if modifier != "" && strings.HasPrefix(modifier, "default:") {
-			defaultVal := strings.TrimPrefix(modifier, "default:")
-			return defaultVal, nil
-		}
-		// Path not found, but we have a modifier (e.g., toJWT) - apply with nil value
-		if modifier != "" {
-			return e.applyModifier(nil, modifier)
-		}
-		// No modifier - return nil (not an error)
-		return nil, nil
+		return e.missingValue(modifier)
 	}
 
 	// Apply modifier if any
@@ -419,6 +359,82 @@ func (e *evaluator) Evaluate(expr string) (any, error) {
 	}
 
 	return value, nil
+}
+
+// missingValue applies the not-found behavior: a default modifier wins, and
+// otherwise the result is nil (not an error) so the request is not failed, even
+// when another modifier is present.
+func (e *evaluator) missingValue(modifier string) (any, error) {
+	if strings.HasPrefix(modifier, "default:") {
+		return strings.TrimPrefix(modifier, "default:"), nil
+	}
+	return nil, nil
+}
+
+// resolveNested replaces every nested {$...} sub-expression in inner with its
+// resolved, path-escaped value. It reports missing=true when any nested
+// expression resolved to nothing.
+func (e *evaluator) resolveNested(inner string, depth int) (resolved string, missing bool, err error) {
+	if !strings.Contains(inner, "{$") {
+		return inner, false, nil
+	}
+
+	var b strings.Builder
+	for i := 0; i < len(inner); {
+		rel := strings.Index(inner[i:], "{$")
+		if rel == -1 {
+			b.WriteString(inner[i:])
+			break
+		}
+		start := i + rel
+		b.WriteString(inner[i:start])
+
+		end, ok := matchBraces(inner, start)
+		if !ok {
+			return "", false, fmt.Errorf("invalid expression syntax: %s", inner)
+		}
+
+		value, evalErr := e.evaluate(inner[start:end+1], depth+1)
+		if evalErr != nil {
+			return "", false, evalErr
+		}
+		segment, nestedMissing, segErr := pathSegment(value)
+		if segErr != nil {
+			return "", false, segErr
+		}
+		if nestedMissing {
+			missing = true
+		}
+		b.WriteString(segment)
+		i = end + 1
+	}
+	return b.String(), missing, nil
+}
+
+// matchBraces returns the index of the '}' matching the '{$' at start,
+// counting nested '{$' delimiters.
+func matchBraces(s string, start int) (int, bool) {
+	depth := 0
+	for j := start; j < len(s); j++ {
+		if s[j] == '{' && j+1 < len(s) && s[j+1] == '$' {
+			depth++
+			j++
+			continue
+		}
+		if s[j] == '}' {
+			depth--
+			if depth == 0 {
+				return j, true
+			}
+		}
+	}
+	return -1, false
+}
+
+// pathSegment converts a resolved nested value into a single path segment.
+// It delegates to the shared rule so reads and state-key writes agree.
+func pathSegment(value any) (segment string, missing bool, err error) {
+	return statepath.Segment(value)
 }
 
 func (e *evaluator) applyModifier(value any, modifier string) (any, error) {

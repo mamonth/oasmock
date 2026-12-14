@@ -2,6 +2,8 @@ package state
 
 import (
 	"sync"
+
+	"github.com/mamonth/oasmock/internal/statepath"
 )
 
 // Manager manages state per namespace.
@@ -18,7 +20,8 @@ func NewManager() *Manager {
 	}
 }
 
-// Get returns the value for the given key in the namespace.
+// Get returns the value for the given path in the namespace. An unescaped dot
+// is a nested separator; `\.` is a literal dot.
 func (m *Manager) Get(namespace, key string) (any, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -26,11 +29,11 @@ func (m *Manager) Get(namespace, key string) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	val, ok := ns[key]
-	return val, ok
+	return statepath.Get(ns, key)
 }
 
-// Set sets a key-value pair in the namespace.
+// Set sets a value at the given path in the namespace, creating intermediate
+// objects as needed.
 func (m *Manager) Set(namespace, key string, value any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -39,11 +42,11 @@ func (m *Manager) Set(namespace, key string, value any) {
 		ns = make(map[string]any)
 		m.state[namespace] = ns
 	}
-	ns[key] = value
+	statepath.Set(ns, key, value)
 }
 
-// Increment increments a numeric value in the namespace.
-// If the key does not exist, it is initialized to delta.
+// Increment increments a numeric value at the given path in the namespace.
+// If the path does not exist, it is initialized to delta.
 // Returns the new value.
 func (m *Manager) Increment(namespace, key string, delta float64) (float64, error) {
 	m.mu.Lock()
@@ -53,9 +56,9 @@ func (m *Manager) Increment(namespace, key string, delta float64) (float64, erro
 		ns = make(map[string]any)
 		m.state[namespace] = ns
 	}
-	old, ok := ns[key]
-	if !ok {
-		ns[key] = delta
+	old, found := statepath.Get(ns, key)
+	if !found {
+		statepath.Set(ns, key, delta)
 		return delta, nil
 	}
 	// Try to convert to float64
@@ -71,15 +74,16 @@ func (m *Manager) Increment(namespace, key string, delta float64) (float64, erro
 		oldNum = float64(v)
 	default:
 		// If not numeric, treat as delta
-		ns[key] = delta
+		statepath.Set(ns, key, delta)
 		return delta, nil
 	}
 	newVal := oldNum + delta
-	ns[key] = newVal
+	statepath.Set(ns, key, newVal)
 	return newVal, nil
 }
 
-// Delete removes a key from the namespace.
+// Delete removes the value at the given path from the namespace. An empty
+// namespace is removed from the manager.
 func (m *Manager) Delete(namespace, key string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -87,10 +91,40 @@ func (m *Manager) Delete(namespace, key string) {
 	if !ok {
 		return
 	}
-	delete(ns, key)
+	statepath.Delete(ns, key)
 	if len(ns) == 0 {
 		delete(m.state, namespace)
 	}
+}
+
+// Mutate atomically transforms the value at path under the write lock. fn
+// receives a deep copy of the current value and whether the path exists (nil
+// with exists=true is an explicit null, not an absent key) and returns the new
+// value; when fn returns an error the state is left unchanged. It returns the
+// stored value on success.
+func (m *Manager) Mutate(namespace, path string, fn func(current any, exists bool) (any, error)) (any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var current any
+	var exists bool
+	if ns, ok := m.state[namespace]; ok {
+		current, exists = statepath.Get(ns, path)
+	}
+	current = deepCopyValue(current)
+
+	newValue, err := fn(current, exists)
+	if err != nil {
+		return nil, err
+	}
+
+	ns, ok := m.state[namespace]
+	if !ok {
+		ns = make(map[string]any)
+		m.state[namespace] = ns
+	}
+	statepath.Set(ns, path, newValue)
+	return deepCopyValue(newValue), nil
 }
 
 // ClearNamespace removes all state for a namespace.
@@ -98,6 +132,13 @@ func (m *Manager) ClearNamespace(namespace string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.state, namespace)
+}
+
+// ClearAll removes all state across every namespace.
+func (m *Manager) ClearAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state = make(map[string]map[string]any)
 }
 
 // GetNamespace returns a deep copy of all state for a namespace. Mutating the

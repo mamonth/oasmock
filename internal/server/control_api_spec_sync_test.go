@@ -23,7 +23,21 @@ func managementRoutesOf(t *testing.T) map[string]bool {
 	srv := newPushServer(t)
 	r := chi.NewRouter()
 	srv.registerManagementRoutes(r)
-	return walkRoutes(r, map[string]bool{})
+	return normalizeStateRoutes(walkRoutes(r, map[string]bool{}))
+}
+
+// normalizeStateRoutes maps the catch-all state namespace route to the
+// documented `{namespace}` parameter so the router and OpenAPI compare equal.
+func normalizeStateRoutes(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for route := range in {
+		method, path, _ := strings.Cut(route, " ")
+		if path == stateAPIPath+"/*" {
+			path = stateAPIPath + "/{namespace}"
+		}
+		out[method+" "+path] = true
+	}
+	return out
 }
 
 // walkRoutes enumerates "METHOD /path" keys from a chi route tree.

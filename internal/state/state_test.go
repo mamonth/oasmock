@@ -1,6 +1,7 @@
 package state
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -361,4 +362,194 @@ func TestManagerStateIsolationAcrossPrefixes(t *testing.T) {
 	// Ensure no cross-contamination
 	// Getting key from prefix1 should not return prefix2's value
 	assert.NotEqual(t, val1, val2, "values should be isolated")
+}
+
+/*
+Scenario: Path-aware set, get, delete and increment
+Given a state manager
+When values are written and read through dotted paths with escaped literals
+Then nested maps are created, escaped dots stay literal, and deletes/increments address the nested leaf
+
+Related spec scenarios: RS.EXT.42, RS.EXT.43, RS.MSC.61
+*/
+func TestManagerNestedPaths(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+
+	m.Set("ns", "orders.account-1", []any{"item"})
+	val, ok := m.Get("ns", "orders.account-1")
+	require.True(t, ok, "nested get should find the created leaf")
+	assert.Equal(t, []any{"item"}, val)
+
+	m.Set("ns", `orders\.literal`, "flat")
+	val, ok = m.Get("ns", `orders\.literal`)
+	require.True(t, ok)
+	assert.Equal(t, "flat", val, "escaped dot stored as a single literal key")
+
+	newVal, err := m.Increment("ns", "orders.account-1.count", 3)
+	require.NoError(t, err)
+	assert.Equal(t, 3.0, newVal, "increment creates and stores at the nested path")
+
+	m.Delete("ns", "orders.account-1")
+	_, ok = m.Get("ns", "orders.account-1")
+	assert.False(t, ok, "nested leaf deleted")
+	_, ok = m.Get("ns", `orders\.literal`)
+	assert.True(t, ok, "sibling escaped key preserved")
+}
+
+/*
+Scenario: Mutating state atomically with append and merge
+Given a state manager with an existing array and object
+When Mutate is called with append and merge transforms
+Then items are appended, objects are shallow-merged, and absent targets are created
+
+Related spec scenarios: RS.EXT.38, RS.EXT.39, RS.EXT.40, RS.MSC.63
+*/
+func TestManagerMutateAppendMerge(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	appendFn := func(current any, _ bool) (any, error) {
+		arr, _ := current.([]any)
+		return append(arr, "new"), nil
+	}
+
+	// Missing target is created as an array.
+	_, err := m.Mutate("ns", "list", appendFn)
+	require.NoError(t, err)
+	val, _ := m.Get("ns", "list")
+	assert.Equal(t, []any{"new"}, val, "append to absent target creates the array")
+
+	// Existing array gains the item.
+	_, err = m.Mutate("ns", "list", appendFn)
+	require.NoError(t, err)
+	val, _ = m.Get("ns", "list")
+	assert.Equal(t, []any{"new", "new"}, val, "append extends the existing array")
+
+	// Shallow merge keeps unrelated keys and overwrites top-level ones.
+	m.Set("ns", "order", map[string]any{"a": 1.0, "nested": map[string]any{"x": 1.0}})
+	_, err = m.Mutate("ns", "order", func(current any, _ bool) (any, error) {
+		obj := current.(map[string]any)
+		obj["b"] = 2.0
+		obj["nested"] = map[string]any{"y": 2.0}
+		return obj, nil
+	})
+	require.NoError(t, err)
+	val, _ = m.Get("ns", "order")
+	assert.Equal(t, map[string]any{"a": 1.0, "b": 2.0, "nested": map[string]any{"y": 2.0}}, val,
+		"merge is shallow and the payload replaces nested objects")
+}
+
+/*
+Scenario: Type conflicts and transform errors leave state unchanged
+Given a state manager with a scalar value
+When Mutate's transform returns an error
+Then the state is left unchanged
+
+Related spec scenarios: RS.EXT.44
+*/
+func TestManagerMutateErrorLeavesStateUnchanged(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	m.Set("ns", "scalar", 5.0)
+
+	_, err := m.Mutate("ns", "scalar", func(any, bool) (any, error) {
+		return nil, assert.AnError
+	})
+	require.Error(t, err)
+	val, _ := m.Get("ns", "scalar")
+	assert.Equal(t, 5.0, val, "state must be unchanged after a transform error")
+
+	// Mutating an absent path that errors must not create a namespace.
+	_, err = m.Mutate("other", "missing", func(any, bool) (any, error) { return nil, assert.AnError })
+	require.Error(t, err)
+	assert.NotContains(t, m.GetAll(), "other", "no namespace created on error")
+}
+
+/*
+Scenario: Mutate distinguishes an absent path from an explicit null value
+Given a state manager with an absent key and a key explicitly set to null
+When Mutate runs at each path
+Then exists is false for the absent path and true for the null-valued path
+
+Related spec scenarios: RS.EXT.44
+*/
+func TestManagerMutateExistsFlag(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	m.Set("ns", "explicit-null", nil)
+
+	var absentExists, nullExists bool
+	_, err := m.Mutate("ns", "absent", func(current any, exists bool) (any, error) {
+		absentExists = exists
+		assert.Nil(t, current)
+		return "created", nil
+	})
+	require.NoError(t, err)
+	assert.False(t, absentExists, "absent path reports exists=false")
+
+	_, err = m.Mutate("ns", "explicit-null", func(current any, exists bool) (any, error) {
+		nullExists = exists
+		assert.Nil(t, current)
+		return "replaced", nil
+	})
+	require.NoError(t, err)
+	assert.True(t, nullExists, "explicit null reports exists=true")
+}
+
+/*
+Scenario: Clearing all state
+Given a state manager with multiple namespaces
+When ClearAll is called
+Then every namespace and key is removed
+
+Related spec scenarios: RS.MAPI.60
+*/
+func TestManagerClearAll(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	m.Set("ns1", "a", 1)
+	m.Set("ns2", "b", 2)
+
+	m.ClearAll()
+
+	assert.Empty(t, m.GetAll(), "ClearAll removes every namespace")
+}
+
+/*
+Scenario: Concurrent appends preserve every item
+Given a shared state array
+When many goroutines append concurrently via Mutate
+Then every appended item is present in the final array
+
+Related spec scenarios: RS.MSC.63
+*/
+func TestManagerMutateConcurrentAppends(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	const goroutines, perGoroutine = 25, 20
+
+	var wg sync.WaitGroup
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perGoroutine {
+				_, _ = m.Mutate("ns", "items", func(current any, _ bool) (any, error) {
+					arr, _ := current.([]any)
+					return append(arr, 1.0), nil
+				})
+			}
+		}()
+	}
+	wg.Wait()
+
+	val, ok := m.Get("ns", "items")
+	require.True(t, ok)
+	assert.Len(t, val.([]any), goroutines*perGoroutine, "no lost appends under concurrency")
 }

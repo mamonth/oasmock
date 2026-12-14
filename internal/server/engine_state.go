@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 
 	"github.com/mamonth/oasmock/internal/runtime"
@@ -11,6 +12,31 @@ import (
 // ---------------------------------------------------------------------------
 // State mutation (x-mock-set-state)
 // ---------------------------------------------------------------------------
+
+// Operator names recognized inside an x-mock-set-state value map.
+const (
+	opAppend    = "append"
+	opMerge     = "merge"
+	opIncrement = "increment"
+	opValue     = "value"
+)
+
+// stateOperatorOrder is the fixed precedence of operators in one value map
+// (append < merge < increment < value). Go maps do not preserve document order,
+// so "last present wins" must be expressed as a fixed order.
+var stateOperatorOrder = []string{opAppend, opMerge, opIncrement, opValue}
+
+// selectOperator returns the operator to apply (the last present in the fixed
+// precedence order) and how many operator keys were present.
+func selectOperator(m map[string]any) (operator string, count int) {
+	for _, name := range stateOperatorOrder {
+		if _, ok := m[name]; ok {
+			operator = name
+			count++
+		}
+	}
+	return operator, count
+}
 
 func (e *exampleEngine) handleDeleteState(prefix, resolvedKey string) {
 	e.stateStore.Delete(prefix, resolvedKey)
@@ -43,6 +69,80 @@ func (e *exampleEngine) handleIncrementState(prefix, resolvedKey string, incVal 
 	}
 	if e.verbose {
 		slog.Debug("Incremented state", "key", resolvedKey, "namespace", prefix, "delta", delta, "newValue", newVal)
+	}
+	return nil
+}
+
+// handleAppendState appends an array payload to a state array. A missing target
+// is created as an array; a non-array target is an operator error that leaves
+// state unchanged.
+func (e *exampleEngine) handleAppendState(prefix, resolvedKey string, appendVal any, eval runtime.Evaluator) error {
+	resolved, err := e.evaluateValue(appendVal, eval)
+	if err != nil {
+		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
+		return err
+	}
+	payload, ok := resolved.([]any)
+	if !ok {
+		err = fmt.Errorf("append payload is not an array: %T", resolved)
+		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
+		return err
+	}
+	_, err = e.stateStore.Mutate(prefix, resolvedKey, func(current any, exists bool) (any, error) {
+		if !exists {
+			return append([]any{}, payload...), nil
+		}
+		arr, ok := current.([]any)
+		if !ok {
+			return nil, fmt.Errorf("append target is not an array: %T", current)
+		}
+		out := make([]any, 0, len(arr)+len(payload))
+		out = append(out, arr...)
+		return append(out, payload...), nil
+	})
+	if err != nil {
+		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
+		return err
+	}
+	if e.verbose {
+		slog.Debug("Appended state", "key", resolvedKey, "namespace", prefix)
+	}
+	return nil
+}
+
+// handleMergeState shallow-merges an object payload into a state object. A
+// missing target is created as an object; a non-object target is an operator
+// error that leaves state unchanged.
+func (e *exampleEngine) handleMergeState(prefix, resolvedKey string, mergeVal any, eval runtime.Evaluator) error {
+	resolved, err := e.evaluateValue(mergeVal, eval)
+	if err != nil {
+		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
+		return err
+	}
+	payload, ok := resolved.(map[string]any)
+	if !ok {
+		err = fmt.Errorf("merge payload is not an object: %T", resolved)
+		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
+		return err
+	}
+	_, err = e.stateStore.Mutate(prefix, resolvedKey, func(current any, exists bool) (any, error) {
+		if !exists {
+			return maps.Clone(payload), nil
+		}
+		obj, ok := current.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("merge target is not an object: %T", current)
+		}
+		merged := maps.Clone(obj)
+		maps.Copy(merged, payload)
+		return merged, nil
+	})
+	if err != nil {
+		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
+		return err
+	}
+	if e.verbose {
+		slog.Debug("Merged state", "key", resolvedKey, "namespace", prefix)
 	}
 	return nil
 }
@@ -81,16 +181,29 @@ func (e *exampleEngine) handleValueObjectState(prefix, resolvedKey string, valOb
 	return nil
 }
 
+// handleMapState applies the operator map for one state key, resolving the
+// fixed precedence (append < merge < increment < value). It reports handled=false
+// when the map carries no operator so the caller can treat it as a plain value.
 func (e *exampleEngine) handleMapState(prefix, resolvedKey string, m map[string]any, eval runtime.Evaluator) (handled bool, err error) {
-	if incVal, hasInc := m["increment"]; hasInc {
-		err = e.handleIncrementState(prefix, resolvedKey, incVal, eval)
-		return true, err
+	operator, count := selectOperator(m)
+	if operator == "" {
+		return false, nil
 	}
-	if valObj, hasVal := m["value"]; hasVal {
-		err = e.handleValueObjectState(prefix, resolvedKey, valObj, eval)
-		return true, err
+	if count > 1 {
+		slog.Warn("Multiple x-mock-set-state operators present; applying the last in precedence",
+			"key", resolvedKey, "operator", operator)
 	}
-	return false, nil
+	switch operator {
+	case opAppend:
+		err = e.handleAppendState(prefix, resolvedKey, m[opAppend], eval)
+	case opMerge:
+		err = e.handleMergeState(prefix, resolvedKey, m[opMerge], eval)
+	case opIncrement:
+		err = e.handleIncrementState(prefix, resolvedKey, m[opIncrement], eval)
+	case opValue:
+		err = e.handleValueObjectState(prefix, resolvedKey, m[opValue], eval)
+	}
+	return true, err
 }
 
 func (e *exampleEngine) handleSimpleState(prefix, resolvedKey string, val any, eval runtime.Evaluator) error {
@@ -110,8 +223,9 @@ func (e *exampleEngine) handleSimpleState(prefix, resolvedKey string, val any, e
 
 func (e *exampleEngine) ApplySetState(stateMap map[string]any, eval runtime.Evaluator, prefix string) {
 	for key, val := range stateMap {
-		// Evaluate runtime expressions in key
-		resolvedKey, err := e.evaluateExpressionInString(key, eval)
+		// Evaluate runtime expressions in key; each substituted value is one
+		// path segment (dots escaped), matching the runtime-read side.
+		resolvedKey, err := e.resolveStateKey(key, eval)
 		if err != nil {
 			if e.verbose {
 				slog.Debug("Failed to evaluate key", "key", key, "error", err)
@@ -125,14 +239,14 @@ func (e *exampleEngine) ApplySetState(stateMap map[string]any, eval runtime.Eval
 			continue
 		}
 
-		// Handle map (increment or value object)
+		// Handle map (operator or value object)
 		if m, ok := val.(map[string]any); ok {
 			handled, _ := e.handleMapState(prefix, resolvedKey, m, eval)
 			if handled {
 				// Error already logged inside helpers
 				continue
 			}
-			// Not a recognized map structure, fall through to simple value
+			// Not a recognized operator map, fall through to simple value
 		}
 
 		// Simple value (could be runtime expression)

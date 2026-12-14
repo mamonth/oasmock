@@ -6,19 +6,22 @@ import (
 	"strings"
 
 	"github.com/mamonth/oasmock/internal/runtime"
+	"github.com/mamonth/oasmock/internal/statepath"
 )
 
 // ---------------------------------------------------------------------------
 // Runtime expression evaluation
 // ---------------------------------------------------------------------------
 
-// replaceEmbeddedExpressions scans a string for {$...} runtime expressions,
-// tracking brace depth across nested expressions. It is a stateful scanner with
-// several interleaved branches (literal/evaluate/nested-brace fallback), so its
-// cyclomatic surface is kept in one place rather than split across helpers.
+// scanEmbeddedExpressions scans a string for {$...} runtime expressions,
+// tracking brace depth across nested expressions, and replaces each with the
+// text returned by resolve. It is a stateful scanner with several interleaved
+// branches (literal/evaluate/nested-brace fallback), so its cyclomatic surface
+// is kept in one place rather than split across helpers. Unmatched braces are
+// kept literal.
 //
 //nolint:gocyclo,gocognit // intentional brace-depth scan state machine
-func (e *exampleEngine) replaceEmbeddedExpressions(str string, eval runtime.Evaluator) (string, error) {
+func (e *exampleEngine) scanEmbeddedExpressions(str string, resolve func(expr string) (string, error)) (string, error) {
 	var result strings.Builder
 	i := 0
 	for i < len(str) {
@@ -56,34 +59,63 @@ func (e *exampleEngine) replaceEmbeddedExpressions(str string, eval runtime.Eval
 		}
 		// j now points at the closing '}'
 		end := j
-		expr := str[start : end+1]
-		// Evaluate expression
-		value, err := eval.Evaluate(expr)
+		replacement, err := resolve(str[start : end+1])
 		if err != nil {
-			// If evaluation fails, keep the original expression
-			result.WriteString(expr)
-		} else {
-			// Convert value to string
-			switch v := value.(type) {
-			case string:
-				result.WriteString(v)
-			default:
-				b, err := json.Marshal(v)
-				if err != nil {
-					result.WriteString(expr)
-				} else {
-					result.Write(b)
-				}
-			}
+			return "", err
 		}
+		result.WriteString(replacement)
 		i = end + 1
 	}
 	return result.String(), nil
 }
 
+// replaceEmbeddedExpressions substitutes embedded {$...} expressions with their
+// resolved values for templating (values and headers). A failed evaluation keeps
+// the original expression literal.
+func (e *exampleEngine) replaceEmbeddedExpressions(str string, eval runtime.Evaluator) (string, error) {
+	return e.scanEmbeddedExpressions(str, func(expr string) (string, error) {
+		value, err := eval.Evaluate(expr)
+		if err != nil {
+			// If evaluation fails, keep the original expression
+			return expr, nil
+		}
+		if v, ok := value.(string); ok {
+			return v, nil
+		}
+		b, err := json.Marshal(value)
+		if err != nil {
+			return expr, nil
+		}
+		return string(b), nil
+	})
+}
+
+// resolveStateKey resolves runtime expressions in an x-mock-set-state key. Every
+// resolved value is rendered as a single path segment (dots escaped), matching
+// the runtime-read side, so a value containing a dot cannot create extra nested
+// segments. A whole-expression key is therefore a single segment too; literal
+// dots between expressions remain path separators. A nil/object/array segment
+// cannot be a path component and is an error, so the write is skipped.
+func (e *exampleEngine) resolveStateKey(str string, eval runtime.Evaluator) (string, error) {
+	return e.scanEmbeddedExpressions(str, func(expr string) (string, error) {
+		value, err := eval.Evaluate(expr)
+		if err != nil {
+			return "", err
+		}
+		segment, missing, err := statepath.Segment(value)
+		if err != nil {
+			return "", err
+		}
+		if missing {
+			return "", fmt.Errorf("state key segment %s resolved to nothing", expr)
+		}
+		return segment, nil
+	})
+}
+
 func (e *exampleEngine) evaluateExpressionInString(str string, eval runtime.Evaluator) (string, error) {
 	// First, check if the whole string is a runtime expression (optimization)
-	if strings.HasPrefix(str, "{$") && strings.HasSuffix(str, "}") && !strings.Contains(str[2:], "{$") {
+	if isWholeExpression(str) {
 		result, err := eval.Evaluate(str)
 		if err != nil {
 			return "", err
@@ -102,6 +134,31 @@ func (e *exampleEngine) evaluateExpressionInString(str string, eval runtime.Eval
 	}
 	// Otherwise replace embedded expressions
 	return e.replaceEmbeddedExpressions(str, eval)
+}
+
+// isWholeExpression reports whether str is exactly one balanced {$...}
+// expression (including nested {$...} sub-expressions), as opposed to a string
+// with surrounding literal text or several expressions. A nested whole-value
+// expression must be evaluated as a value, not stringified as template text.
+func isWholeExpression(str string) bool {
+	if !strings.HasPrefix(str, "{$") || !strings.HasSuffix(str, "}") {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(str); i++ {
+		if str[i] == '{' && i+1 < len(str) && str[i+1] == '$' {
+			depth++
+			i++
+			continue
+		}
+		if str[i] == '}' {
+			depth--
+			if depth == 0 {
+				return i == len(str)-1
+			}
+		}
+	}
+	return false
 }
 
 // maxEvaluationDepth bounds recursive templating of nested values so a
@@ -124,7 +181,7 @@ func (e *exampleEngine) evaluateValueDepth(val any, eval runtime.Evaluator, dept
 	// Handle strings: they may contain embedded runtime expressions
 	if str, ok := val.(string); ok {
 		// Check if the whole string is a single runtime expression (no other characters)
-		if strings.HasPrefix(str, "{$") && strings.HasSuffix(str, "}") && strings.Count(str, "{$") == 1 {
+		if isWholeExpression(str) {
 			return eval.Evaluate(str)
 		}
 		// Otherwise replace embedded expressions
