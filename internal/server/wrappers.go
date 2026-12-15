@@ -47,12 +47,24 @@ func (s *stateManagerStore) Delete(namespace, key string) {
 	s.manager.Delete(namespace, key)
 }
 
+func (s *stateManagerStore) Mutate(namespace, path string, fn func(current any, exists bool) (any, error)) (any, error) {
+	return s.manager.Mutate(namespace, path, fn)
+}
+
 func (s *stateManagerStore) GetNamespace(namespace string) map[string]any {
 	return s.manager.GetNamespace(namespace)
 }
 
 func (s *stateManagerStore) GetAll() map[string]map[string]any {
 	return s.manager.GetAll()
+}
+
+func (s *stateManagerStore) ClearNamespace(namespace string) {
+	s.manager.ClearNamespace(namespace)
+}
+
+func (s *stateManagerStore) ClearAll() {
+	s.manager.ClearAll()
 }
 
 // historyRingBufferStore wraps history.RingBuffer to implement HistoryStore.

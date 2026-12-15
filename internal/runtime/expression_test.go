@@ -132,7 +132,7 @@ Given an evaluator with request, state, and environment sources
 When Evaluate is called with expression containing variables and modifiers
 Then it returns evaluated result or error for invalid expressions
 
-Related spec scenarios: RS.MSC.13, RS.MSC.14, RS.MSC.15, RS.MSC.16, RS.MSC.17, RS.MSC.18, RS.MSC.19, RS.EXT.14, RS.EXT.15
+Related spec scenarios: RS.MSC.13, RS.MSC.14, RS.MSC.15, RS.MSC.16, RS.MSC.17, RS.MSC.18, RS.MSC.19, RS.EXT.14, RS.EXT.15, RS.EXT.16
 */
 func TestEvaluator(t *testing.T) {
 	t.Parallel()
@@ -186,6 +186,10 @@ func TestEvaluator(t *testing.T) {
 		{"{$request.path.missing|default:unknown}", "unknown", false},
 		{"{$state.user.profile.name|default:anonymous}", "Bob", false}, // value exists, default ignored
 		{"{$state.user.profile|getByPath:name}", "Bob", false},
+		// A value-independent modifier still works on a missing base.
+		{"{$state.someObject|toJWT}", "[JWT stub]", false},
+		// A present base with an absent sub-path is still an error.
+		{"{$state.user.profile|getByPath:missing}", nil, true},
 		// Errors
 		{"invalid", nil, true},
 		{"{$missing.source}", nil, true},
@@ -206,4 +210,95 @@ func TestEvaluator(t *testing.T) {
 			assert.Equal(t, tt.expected, result, "Evaluate(%q)", tt.expr)
 		})
 	}
+}
+
+// newNestedEval builds an evaluator with request and state sources for nested
+// dynamic-path tests.
+func newNestedEval() Evaluator {
+	e := NewEvaluator()
+	e.AddSource(SourceRequest, &RequestSource{
+		PathParams:  map[string]string{"accountId": "account-1", "dotted": "a.b", "src": "orders", "field": "name"},
+		QueryParams: map[string][]string{"id": {"account-1"}},
+	})
+	e.AddSource(SourceState, &StateSource{Data: map[string]any{
+		"orders": map[string]any{"account-1": []any{"x"}, "a.b": "dotted-value"},
+		"byId":   map[string]any{"account-1": "found"},
+		"obj":    map[string]any{"k": "v"},
+		"name":   "nested-name",
+		"key":    "account-1",
+	}})
+	return e
+}
+
+/*
+Scenario: Reading state through a nested dynamic path
+Given request and state sources
+When an expression nests {$...} inside its path, an id contains a dot, a nested value is absent, or the nested expression returns an object
+Then the nested value addresses one escaped path segment, missing resolves to null, and an object cannot be a path segment
+
+Related spec scenarios: RS.MSC.61, RS.MSC.62
+*/
+func TestEvaluateNestedDynamicPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		expr    string
+		want    any
+		wantNil bool
+		wantErr bool
+	}{
+		{name: "nested state path", expr: `{$state.orders.{$request.path.accountId}}`, want: []any{"x"}},
+		{name: "nested query value", expr: `{$state.orders.{$request.query.id}}`, want: []any{"x"}},
+		{name: "nested state value selects a segment", expr: `{$state.orders.{$state.key}}`, want: []any{"x"}},
+		{name: "nested value containing a dot", expr: `{$state.orders.{$request.path.dotted}}`, want: "dotted-value"},
+		{name: "nested selects the source path", expr: `{$state.{$request.path.src}.account-1}`, want: []any{"x"}},
+		{name: "nested value resolves nothing", expr: `{$state.orders.{$request.query.absent}}`, wantNil: true},
+		{name: "nested value yields absent path", expr: `{$state.orders.{$request.path.unknown}}`, wantNil: true},
+		{name: "missing nested with getByPath modifier resolves to null", expr: `{$state.orders.{$request.query.absent}|getByPath:x}`, wantNil: true},
+		{name: "missing source with getByPath modifier resolves to null", expr: `{$state.missing|getByPath:x}`, wantNil: true},
+		{name: "nested inside a modifier argument", expr: `{$state.byId|getByPath:{$request.path.accountId}}`, want: "found"},
+		{name: "object cannot be a path segment", expr: `{$state.orders.{$state.obj}}`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := newNestedEval().Evaluate(tt.expr)
+			if tt.wantErr {
+				require.Error(t, err, "Evaluate(%q)", tt.expr)
+				return
+			}
+			require.NoError(t, err, "Evaluate(%q)", tt.expr)
+			if tt.wantNil {
+				assert.Nil(t, got, "Evaluate(%q) should resolve to nil", tt.expr)
+				return
+			}
+			assert.Equal(t, tt.want, got, "Evaluate(%q)", tt.expr)
+		})
+	}
+}
+
+/*
+Scenario: Rejecting malformed and over-deep nested expressions
+Given an evaluator
+When an expression has an unbalanced nested brace or nesting exceeds the depth guard
+Then Evaluate returns an error instead of panicking
+
+Related spec scenarios: RS.MSC.61
+*/
+func TestEvaluateNestedErrors(t *testing.T) {
+	t.Parallel()
+
+	eval := newNestedEval()
+
+	_, err := eval.Evaluate(`{$state.orders.{$request.path.accountId}`)
+	require.Error(t, err, "unbalanced nested braces must error")
+
+	_, err = eval.Evaluate(`{$state.orders`)
+	require.Error(t, err, "missing closing brace must error")
+
+	guarded := eval.(*evaluator)
+	_, err = guarded.evaluate("{$request.path.accountId}", maxExpressionDepth+1)
+	require.Error(t, err, "depth guard must stop runaway nesting")
 }

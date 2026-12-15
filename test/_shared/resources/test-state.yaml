@@ -1,0 +1,39 @@
+openapi: 3.0.3
+info:
+  title: Test State API
+  version: 1.0.0
+paths:
+  /orders/{accountId}:
+    parameters:
+      - name: accountId
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                writeOrder:
+                  x-mock-set-state:
+                    'orders.{$request.path.accountId}': '{$request.body.items}'
+                  value:
+                    success: true
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                readOrder:
+                  value: '{$state.orders.{$request.path.accountId}}'

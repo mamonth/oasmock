@@ -273,20 +273,25 @@ flowchart LR
 **Purpose**: Thread-safe, namespaced key-value state management.
 - **Key Files**:
   - `state.go` - Thread-safe state manager implementation
+  - `internal/statepath/path.go` - Shared dot-path rules (`Split`/`Get`/`Set`/`Delete`, `\.` escaping) used by both state writes and runtime reads
 - **Key Type**:
   - `Manager` - Main state manager with sync.RWMutex
 - **Operations**:
-  - `Get(namespace, key) (any, bool)` - Retrieve value
-  - `Set(namespace, key, value)` - Set key-value pair
-  - `Increment(namespace, key, delta) (float64, error)` - Atomic increment
-  - `Delete(namespace, key)` - Remove key
-  - `GetNamespace(namespace) map[string]any` - Get all namespace data
-  - `GetAll() map[string]map[string]any` - Get all state (debug)
+  - `Get(namespace, path) (any, bool)` - Retrieve value at a dot-path
+  - `Set(namespace, path, value)` - Set a value, creating intermediate objects
+  - `Increment(namespace, path, delta) (float64, error)` - Atomic increment at a path
+  - `Delete(namespace, path)` - Remove a leaf at a path
+  - `Mutate(namespace, path, fn) (any, error)` - Atomic read-modify-write under the write lock; `fn` errors leave state unchanged
+  - `ClearNamespace(namespace)` - Remove one namespace
+  - `ClearAll()` - Remove every namespace
+  - `GetNamespace(namespace) map[string]any` - Get all namespace data (deep copy)
+  - `GetAll() map[string]map[string]any` - Get all state (deep copy)
 - **Responsibilities**:
   - Thread-safe concurrent access management
   - Namespace isolation for multi-schema support
+  - Identical dot-path semantics for writes and runtime-expression reads
   - JSON-serializable value storage
-- **Dependencies**: None (self-contained)
+- **Dependencies**: `internal/statepath` (path rules only)
 
 ### 2.7 History Component (`internal/history/`)
 **Purpose**: Request/response history storage with fixed-size ring buffer.
@@ -594,8 +599,11 @@ type StateStore interface {
     Set(namespace, key string, value any)
     Increment(namespace, key string, delta float64) (float64, error)
     Delete(namespace, key string)
+    Mutate(namespace, path string, fn func(current any) (any, error)) (any, error)
     GetNamespace(namespace string) map[string]any
     GetAll() map[string]map[string]any
+    ClearNamespace(namespace string)
+    ClearAll()
 }
 
 // HistoryStore stores request history records
@@ -741,7 +749,11 @@ Example selection → State / history / response collection
 
 ### 6.5 History Tracking / State Exposure
 - History ring buffer tracks all requests/responses for later inspection
-- State is queryable through management API endpoints
+- State is path-aware (dot-separated nested keys, `\.` literal dot) and queryable
+  through the management API: `GET /_mock/state`, `GET/POST/DELETE
+  /_mock/state/{namespace}` (raw schema prefix; empty prefix via `/_mock/state/`),
+  `DELETE /_mock/state`; state writes are limited to 1 MiB. The store surface is
+  `Get/Set/Increment/Delete`, atomic `Mutate`, and `ClearNamespace/ClearAll`.
 - Middleware-based recording pattern decouples tracking from business logic
 
 ## 7. Testing Architecture

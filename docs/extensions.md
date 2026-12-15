@@ -146,6 +146,65 @@ examples:
       deleted-state-key: null
 ```
 
+### Keys are dot-paths
+
+A key is a path on write as well as on read: an unescaped `.` separates nested
+segments and intermediate objects are created as needed. A backslash-escaped dot
+(`\.`) is a literal dot in a single segment.
+
+```yaml
+x-mock-set-state:
+  orders.account-1: [...]      # stored at state["orders"]["account-1"]
+  'orders\.account-1': [...]   # stored under the literal key "orders.account-1"
+```
+
+Runtime expressions in keys are evaluated before the path is applied, so a key
+can be derived from the request: `orders.{$request.path.accountId}`. Each
+substituted value is escaped to stay a single path segment (a value containing
+`.` does not create extra nesting), matching read-side interpolation. Only dots
+are escaped; values that contain the `|` modifier separator are not supported as
+dynamic path segments.
+
+### Operators
+
+| Operator    | Payload        | Semantics                                                        |
+|-------------|----------------|------------------------------------------------------------------|
+| `append`    | array          | Appends the items; a missing target is created as an array; a non-array target is skipped with a warning. |
+| `merge`     | object         | Shallow top-level merge; a missing target is created as an object; a non-object target is skipped with a warning. |
+| `increment` | number/string  | Atomic numeric add (non-numeric values reset to the delta).      |
+| `value`     | any            | Explicit wrapper for a plain value.                              |
+
+Operators run atomically under the state store's write lock, so concurrent
+requests cannot lose an append, merge, or increment. A type conflict leaves the
+state unchanged and logs a warning.
+
+### Operator precedence
+
+When one value map carries more than one operator key, the fixed order
+`append` < `merge` < `increment` < `value` applies: the last present wins and a
+warning is logged. Because `value` is last, an explicit `value` wins over any
+other co-present operator; a value map with no operator is stored as a plain
+object. The order is fixed because Go maps do not preserve document order.
+
+### Dynamic keys
+
+Nested expressions resolve before lookup, so a value can be read by a
+runtime-derived key. A substituted value is escaped to stay a single path
+segment, and a missing path evaluates to `null` (or a modifier-provided value)
+and never fails the request:
+
+```yaml
+value:
+  order: '{$state.orders.{$request.path.accountId}}'
+```
+
+A nested expression also works inside a modifier argument, e.g.
+`{$state.byId|getByPath:{$request.path.accountId}}`.
+
+State can also be read, written and cleared through the management API
+(`GET`/`POST`/`DELETE /_mock/state`), which is documented in
+[api/openapi.yaml](../api/openapi.yaml).
+
 ## x-mock-headers
 
 **Location**: OAS example object

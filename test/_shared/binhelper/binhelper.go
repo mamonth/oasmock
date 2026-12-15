@@ -2,6 +2,7 @@ package binhelper
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,10 +15,12 @@ import (
 const (
 	// Default environment variable names
 	envSkipBuild   = "OASMOCK_TEST_SKIP_BUILD"
+	envForceBuild  = "OASMOCK_TEST_FORCE_BUILD"
 	envLockTimeout = "OASMOCK_TEST_LOCK_TIMEOUT"
 	// Default values
 	defaultLockTimeout = 30 // seconds
 	defaultSkipBuild   = false
+	defaultForceBuild  = false
 
 	// File names
 	lockFileName    = ".buildlock"
@@ -65,6 +68,7 @@ func GetBuildedWithConfig(t *testing.T, skipBuildEnvVar string) string {
 
 	// Get configuration from environment
 	skipBuild := getBoolEnv(skipBuildEnvVar, defaultSkipBuild)
+	forceBuild := getBoolEnv(envForceBuild, defaultForceBuild)
 	lockTimeout := getIntEnv(envLockTimeout, defaultLockTimeout)
 
 	// Calculate absolute paths
@@ -86,17 +90,28 @@ func GetBuildedWithConfig(t *testing.T, skipBuildEnvVar string) string {
 		cleanupCaller(callerID, binDir)
 	})
 
-	// Check if binary already exists
+	// Check if binary already exists and is still up to date.
 	if _, err := os.Stat(binPath); err == nil {
-		// Binary exists, check if it was test-built
-		if _, err := os.Stat(testBuiltPath); err == nil {
-			// Test-built binary, keep it for now
-			t.Logf("Using test-built binary at %s", binPath)
+		switch {
+		case skipBuild:
+			// Explicitly told not to build; use whatever is present.
+			t.Logf("Using existing binary at %s (OASMOCK_TEST_SKIP_BUILD)", binPath)
+			return binPath
+		case forceBuild || binaryIsStale(projectRoot, binPath):
+			if forceBuild {
+				t.Logf("Rebuilding binary at %s (OASMOCK_TEST_FORCE_BUILD)", binPath)
+			} else {
+				t.Logf("Rebuilding stale binary at %s", binPath)
+			}
+			// Fall through to the build path below.
+		default:
+			if _, err := os.Stat(testBuiltPath); err == nil {
+				t.Logf("Using test-built binary at %s", binPath)
+			} else {
+				t.Logf("Using existing binary at %s", binPath)
+			}
 			return binPath
 		}
-		// User's binary (not test-built)
-		t.Logf("Using existing binary at %s", binPath)
-		return binPath
 	}
 
 	// Binary doesn't exist
@@ -151,6 +166,48 @@ func getProjectRoot() (string, error) {
 		cachedProjectRootErr = fmt.Errorf("project root (go.mod) not found")
 	})
 	return cachedProjectRoot, cachedProjectRootErr
+}
+
+// binaryIsStale reports whether the built binary is older than the sources that
+// can affect it (go.mod, go.sum, and .go files under cmd/ and internal/).
+func binaryIsStale(projectRoot, binPath string) bool {
+	binInfo, err := os.Stat(binPath)
+	if err != nil {
+		return true
+	}
+
+	newer := false
+	checkFile := func(path string) {
+		if info, statErr := os.Stat(path); statErr == nil && info.ModTime().After(binInfo.ModTime()) {
+			newer = true
+		}
+	}
+
+	checkFile(filepath.Join(projectRoot, "go.mod"))
+	checkFile(filepath.Join(projectRoot, "go.sum"))
+	if newer {
+		return true
+	}
+
+	for _, dir := range []string{"cmd", "internal"} {
+		_ = filepath.WalkDir(filepath.Join(projectRoot, dir), func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || newer {
+				return nil
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return nil
+			}
+			if info, infoErr := d.Info(); infoErr == nil && info.ModTime().After(binInfo.ModTime()) {
+				newer = true
+			}
+			return nil
+		})
+		if newer {
+			break
+		}
+	}
+
+	return newer
 }
 
 // getBoolEnv reads a boolean environment variable.

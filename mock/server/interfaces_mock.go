@@ -74,6 +74,30 @@ func (m *MockStateStore) EXPECT() *MockStateStoreMockRecorder {
 	return m.recorder
 }
 
+// ClearAll mocks base method.
+func (m *MockStateStore) ClearAll() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ClearAll")
+}
+
+// ClearAll indicates an expected call of ClearAll.
+func (mr *MockStateStoreMockRecorder) ClearAll() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearAll", reflect.TypeOf((*MockStateStore)(nil).ClearAll))
+}
+
+// ClearNamespace mocks base method.
+func (m *MockStateStore) ClearNamespace(namespace string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ClearNamespace", namespace)
+}
+
+// ClearNamespace indicates an expected call of ClearNamespace.
+func (mr *MockStateStoreMockRecorder) ClearNamespace(namespace interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearNamespace", reflect.TypeOf((*MockStateStore)(nil).ClearNamespace), namespace)
+}
+
 // Delete mocks base method.
 func (m *MockStateStore) Delete(namespace, key string) {
 	m.ctrl.T.Helper()
@@ -142,6 +166,21 @@ func (m *MockStateStore) Increment(namespace, key string, delta float64) (float6
 func (mr *MockStateStoreMockRecorder) Increment(namespace, key, delta interface{}) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Increment", reflect.TypeOf((*MockStateStore)(nil).Increment), namespace, key, delta)
+}
+
+// Mutate mocks base method.
+func (m *MockStateStore) Mutate(namespace, path string, fn func(any, bool) (any, error)) (any, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Mutate", namespace, path, fn)
+	ret0, _ := ret[0].(any)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Mutate indicates an expected call of Mutate.
+func (mr *MockStateStoreMockRecorder) Mutate(namespace, path, fn interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Mutate", reflect.TypeOf((*MockStateStore)(nil).Mutate), namespace, path, fn)
 }
 
 // Set mocks base method.

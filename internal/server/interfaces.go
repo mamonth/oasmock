@@ -27,20 +27,30 @@ type SchemaInfo = loader.SchemaInfo
 
 // StateStore manages state per namespace.
 type StateStore interface {
-	// Get returns the value for the given key in the namespace.
+	// Get returns the value for the given path in the namespace. An unescaped
+	// dot is a nested separator; `\.` is a literal dot.
 	Get(namespace, key string) (any, bool)
-	// Set sets a key-value pair in the namespace.
+	// Set sets a value at the given path in the namespace, creating
+	// intermediate objects as needed.
 	Set(namespace, key string, value any)
-	// Increment increments a numeric value in the namespace.
-	// If the key does not exist, it is initialized to delta.
+	// Increment increments a numeric value at the given path in the namespace.
+	// If the path does not exist, it is initialized to delta.
 	// Returns the new value.
 	Increment(namespace, key string, delta float64) (float64, error)
-	// Delete removes a key from the namespace.
+	// Delete removes the value at the given path from the namespace.
 	Delete(namespace, key string)
+	// Mutate atomically transforms the value at path under the write lock.
+	// exists reports whether the path is present (distinguishing an explicit
+	// null value from an absent key). On fn error the state is left unchanged.
+	Mutate(namespace, path string, fn func(current any, exists bool) (any, error)) (any, error)
 	// GetNamespace returns all key-value pairs in the namespace.
 	GetNamespace(namespace string) map[string]any
 	// GetAll returns all state across all namespaces.
 	GetAll() map[string]map[string]any
+	// ClearNamespace removes all state for a namespace.
+	ClearNamespace(namespace string)
+	// ClearAll removes all state across every namespace.
+	ClearAll()
 }
 
 // HistoryStore stores request history records.
