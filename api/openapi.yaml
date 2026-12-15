@@ -439,19 +439,29 @@ components:
               - type: boolean
               - type: object
           description: |
-            Conditions to match the request. Keys can be runtime expressions,
-            values can be literal values, JSON schemas for validation, or full
-            runtime-expression strings (evaluated before comparison in every
-            context, including reply contexts).
+            Conditions to match the request. Condition keys and string values
+            are string templates: every closed {$...} token (whole-string or
+            embedded in literal text) is evaluated and interpolated; unmatched
+            or unclosed "{$" remains literal. Rendered string operands compare
+            with exact string equality; string-vs-number keeps existing numeric
+            coercion; non-string values and JSON-schema condition objects keep
+            existing JSON/schema behavior (a whole-string expression key retains
+            its evaluated JSON type for schema validation, while an embedded-
+            template key renders a string). All operand forms (literal strings,
+            embedded templates, whole-string expressions, non-string scalar
+            values, JSON-schema objects) are valid; validation rejects only
+            trigger/plane violations. An event {$event.name} identity value
+            containing any {$...} template (whole or embedded) is rejected at
+            load and registration with HTTP 400.
             Reply contexts ({$request.*}, {$message.*}, {$channel.*}) register
             an AsyncAPI dynamic reply; the event context ({$event.*}) registers
             emission and the connection context ({$connection.*}) is available
             on WS/SignalR replies and event delivery. Mixing event and reply
             contexts, connection-only/literal-only conditions, and any
             {$connection.*} condition on an HTTP AsyncAPI target are rejected
-            with HTTP 400. For AsyncAPI targets, a match without event/reply
-            contexts and without an interval registers an unconditional dynamic
-            reply example.
+            with HTTP 400. For AsyncAPI targets, omitting conditions (or an
+            empty conditions object) with no interval registers an unconditional
+            dynamic reply example.
         response:
           $ref: '#/components/schemas/ExampleResponse'
     NewExampleRequestSync:
@@ -470,6 +480,12 @@ components:
             path:
               type: string
               description: The request path (including path parameters) to match (OpenAPI target)
+      not:
+        anyOf:
+          - required: [protocol]
+          - required: [channel]
+          - required: [interval]
+          - required: [delay]
     NewExampleRequestAsync:
       type: object
       description: |
@@ -505,6 +521,8 @@ components:
                 or larger delays are rejected with HTTP 400. Reply payloads and
                 headers are rendered at match time and only the transport write
                 is delayed.
+      not:
+        required: [path]
     AddExampleRequest:
       description: |
         Target discriminator over the concrete example schemas: the sync

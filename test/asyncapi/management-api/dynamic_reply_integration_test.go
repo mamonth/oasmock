@@ -43,7 +43,7 @@ When a dynamic reply with request-context conditions is registered and matched
 Then the HTTP response applies status, rendered headers, Content-Type override,
 and the rendered body
 
-Related spec scenarios: RS.MAPI.45, RS.MAPI.50, RS.ASP.17, RS.ATM.24
+Related spec scenarios: RS.MAPI.65, RS.MAPI.70, RS.ASP.17, RS.ATM.30
 */
 func TestIntegration_DynamicReplyHTTPContextAndHeaders(t *testing.T) {
 	t.Parallel()
@@ -66,6 +66,36 @@ func TestIntegration_DynamicReplyHTTPContextAndHeaders(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, out.StatusCode)
 	assert.Equal(t, "subscribe", out.Header.Get("X-Trace"))
 	assert.Equal(t, "application/vnd.test+json", out.Header.Get("Content-Type"))
+	raw, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	assert.Equal(t, "subscribe", payload["kind"])
+}
+
+/*
+Scenario: Embedded template dynamic reply condition matches end-to-end
+Given a running server with an AsyncAPI HTTP channel
+When a dynamic reply condition uses embedded templates on both sides and a
+matching request arrives
+Then registration succeeds and the rendered template sides select the reply
+
+Related spec scenarios: RS.MAPI.83, RS.EXT.41, RS.ATM.31
+*/
+func TestIntegration_DynamicReplyEmbeddedTemplateConditions(t *testing.T) {
+	t.Parallel()
+	port, stop := startDynamicReplyServer(t)
+	defer stop()
+
+	body := `{"channel":"/employees","conditions":{"pre-{$message.payload.kind}":"pre-{$request.body.type}"},"response":{"code":200,"body":{"kind":"{$message.payload.kind}"}}}`
+	resp := postDynamicExample(t, port, body)
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	out, err := http.Post(fmt.Sprintf("http://localhost:%d/employees", port), "application/json", strings.NewReader(`{"kind":"subscribe","type":"subscribe"}`))
+	require.NoError(t, err)
+	defer out.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, out.StatusCode)
 	raw, err := io.ReadAll(out.Body)
 	require.NoError(t, err)
 	var payload map[string]any

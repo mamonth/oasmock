@@ -124,6 +124,7 @@ func hubChannelAddress(h *signalRHub) string {
 func (h *signalRHub) inboundFor(sc *signalRConnection, env signalREnvelope, address string) InboundMessage {
 	return InboundMessage{
 		Payload:           signalRExchangePayload(env.Arguments),
+		PathParams:        sc.pathParams,
 		ConnectionID:      sc.id,
 		Protocol:          asyncapi.ProtocolSignalR,
 		ResolvedPath:      sc.path,
@@ -209,34 +210,35 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 		channelID:    channelID,
 		connID:       sc.id,
 	}
+	stream.pending.Store(true)
 	encoded := encodeSignalRMessage(signalREnvelope{
 		Type:         signalRTypeStreamItem,
 		InvocationID: env.InvocationID,
 		Item:         json.RawMessage(res.Payload),
 	})
-	// Submit the snapshot first so it is queued ahead of any concurrent pushes,
-	// then make the stream visible immediately. The scheduled write registers
-	// the stream atomically under the writer lock before writing the snapshot;
-	// pushes are queued behind the snapshot on the same FIFO scheduler (RS.SHR.33).
-	ok := submitWrite(sc, res.DelayMs, func() {
-		sc.writer.writeFrameAfter(func() {
-			h.conns.mu.Lock()
-			if sc.streams == nil {
-				sc.streams = make(map[string]*signalRStream)
-			}
-			sc.streams[env.InvocationID] = stream
-			h.conns.mu.Unlock()
-		}, websocket.TextMessage, encoded)
-	})
-	if !ok {
-		return
-	}
+	// Register the pending stream and queue the snapshot atomically with
+	// respect to push discovery: a concurrent push either cannot see the
+	// stream yet or sees it after the snapshot is already queued on the FIFO
+	// scheduler behind it (RS.SHR.33). The snapshot write skips a stream that
+	// was canceled during the delay and never resurrects it.
 	h.conns.mu.Lock()
 	if sc.streams == nil {
 		sc.streams = make(map[string]*signalRStream)
 	}
-	if _, exists := sc.streams[env.InvocationID]; !exists {
-		sc.streams[env.InvocationID] = stream
+	sc.streams[env.InvocationID] = stream
+	ok := submitWrite(sc, res.DelayMs, func() {
+		sc.writer.writeFrameAfter(func() bool {
+			if stream.canceled.Load() {
+				return false
+			}
+			stream.pending.Store(false)
+			return true
+		}, websocket.TextMessage, encoded)
+	})
+	if !ok {
+		delete(sc.streams, env.InvocationID)
+		h.conns.mu.Unlock()
+		return
 	}
 	h.conns.mu.Unlock()
 }
@@ -278,6 +280,7 @@ func (h *signalRHub) handleInvocation(sc *signalRConnection, env signalREnvelope
 func (h *signalRHub) handleCancelInvocation(sc *signalRConnection, env signalREnvelope) {
 	h.conns.mu.Lock()
 	if st, ok := sc.streams[env.InvocationID]; ok {
+		st.canceled.Store(true)
 		h.conns.unregisterStream(st)
 	}
 	h.conns.mu.Unlock()

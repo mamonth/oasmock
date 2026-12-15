@@ -11,6 +11,7 @@ import (
 type streamDelivery struct {
 	writer    *wsWriter
 	scheduler *replyScheduler
+	stream    *signalRStream
 	env       signalREnvelope
 }
 
@@ -18,11 +19,17 @@ type streamDelivery struct {
 // available so stream pushes cannot overtake a pending delayed snapshot.
 func (d streamDelivery) deliver() {
 	encoded := encodeSignalRMessage(d.env)
+	write := func() {
+		if d.stream != nil && d.stream.canceled.Load() {
+			return
+		}
+		d.writer.write(encoded)
+	}
 	if d.scheduler != nil {
-		d.scheduler.submit(0, func() { d.writer.write(encoded) })
+		d.scheduler.submit(0, write)
 		return
 	}
-	d.writer.write(encoded)
+	write()
 }
 
 // signalRConnRegistry owns the connection, token and open-stream state of a
@@ -138,7 +145,7 @@ func (r *signalRConnRegistry) streamEntriesForChannel(channelID string) []signal
 	var out []signalRStreamEntry
 	for _, sc := range r.conns {
 		for invocationID, st := range sc.streams {
-			if st.channelID != channelID {
+			if st.channelID != channelID || st.pending.Load() {
 				continue
 			}
 			out = append(out, signalRStreamEntry{
@@ -164,7 +171,7 @@ func (r *signalRConnRegistry) openStreamsForChannel(channelID string) []map[stri
 	var out []map[string]string
 	for _, sc := range r.conns {
 		for invocationID, st := range sc.streams {
-			if st.channelID == channelID {
+			if st.channelID == channelID && !st.pending.Load() {
 				out = append(out, map[string]string{
 					"connectionId": sc.id,
 					"invocationId": invocationID,
@@ -234,7 +241,7 @@ func (r *signalRConnRegistry) buildStreamDeliveries(channelID string, payload []
 				continue
 			}
 			matched = true
-			out = append(out, streamDelivery{writer: sc.writer, scheduler: sc.scheduler, env: signalREnvelope{
+			out = append(out, streamDelivery{writer: sc.writer, scheduler: sc.scheduler, stream: st, env: signalREnvelope{
 				Type:         signalRTypeStreamItem,
 				InvocationID: invocationID,
 				Item:         json.RawMessage(payload),

@@ -488,3 +488,68 @@ func TestMatchReferencesConnection(t *testing.T) {
 		})
 	}
 }
+
+/*
+Scenario: Context classification inspects actual template tokens only
+Given conditions with embedded templates and conditions with malformed or
+literal template-looking text
+When the reference matchers run
+Then embedded closed templates count as context references, while unclosed
+template-looking literal text does not
+
+Related spec scenarios: RS.EXT.41, RS.EXT.43
+*/
+func TestMatchReferences_TemplateTokensOnly(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		match     map[string]any
+		wantEvent bool
+		wantReply bool
+		wantConn  bool
+	}{
+		{
+			name:      "embedded message template value is reply context",
+			match:     map[string]any{"kind": "echo {$message.payload.kind}"},
+			wantReply: true,
+		},
+		{
+			name:      "embedded event template value is event context",
+			match:     map[string]any{"note": "saw {$event.name}"},
+			wantEvent: true,
+		},
+		{
+			name:     "embedded connection template key is connection context",
+			match:    map[string]any{"id-{$connection.id}": "id-1"},
+			wantConn: true,
+		},
+		{
+			name:  "unclosed message template is literal text",
+			match: map[string]any{"kind": "echo {$message.payload.kind"},
+		},
+		{
+			name:  "unclosed event template is literal text",
+			match: map[string]any{"note": "saw {$event.name"},
+		},
+		{
+			name:  "unclosed connection template is literal text",
+			match: map[string]any{"id-{$connection.id": "id-1"},
+		},
+		{
+			name:      "plain literal is not a context reference",
+			match:     map[string]any{"{$event.name}": "orderCreated"},
+			wantEvent: true,
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.wantEvent, MatchReferencesEvent(tt.match))
+			assert.Equal(t, tt.wantReply, MatchReferencesReplyContext(tt.match))
+			assert.Equal(t, tt.wantConn, MatchReferencesConnection(tt.match))
+		})
+	}
+}

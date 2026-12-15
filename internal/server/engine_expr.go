@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -13,81 +12,48 @@ import (
 // Runtime expression evaluation
 // ---------------------------------------------------------------------------
 
-// scanEmbeddedExpressions scans a string for {$...} runtime expressions,
-// tracking brace depth across nested expressions, and replaces each with the
-// text returned by resolve. It is a stateful scanner with several interleaved
-// branches (literal/evaluate/nested-brace fallback), so its cyclomatic surface
-// is kept in one place rather than split across helpers. Unmatched braces are
-// kept literal.
-//
-//nolint:gocyclo,gocognit // intentional brace-depth scan state machine
+// scanEmbeddedExpressions renders every closed {$...} token in str through the
+// shared template parser, propagating resolve errors. Unmatched braces remain
+// literal.
 func (e *exampleEngine) scanEmbeddedExpressions(str string, resolve func(expr string) (string, error)) (string, error) {
 	var result strings.Builder
-	i := 0
-	for i < len(str) {
-		// Find start of expression "{$"
-		start := strings.Index(str[i:], "{$")
-		if start == -1 {
-			result.WriteString(str[i:])
-			break
+	for _, part := range runtime.ParseTemplate(str) {
+		if !part.IsExpression() {
+			result.WriteString(part.Literal)
+			continue
 		}
-		start += i
-		// Write literal part before expression
-		result.WriteString(str[i:start])
-		// Find matching '}'
-		braceDepth := 1
-		j := start + 2
-		for j < len(str) && braceDepth > 0 {
-			ch := str[j]
-			if ch == '{' && j+1 < len(str) && str[j+1] == '$' {
-				braceDepth++
-				j += 2
-				continue
-			}
-			if ch == '}' {
-				braceDepth--
-				if braceDepth == 0 {
-					break
-				}
-			}
-			j++
-		}
-		if braceDepth != 0 {
-			// Unmatched braces, treat as literal
-			result.WriteString(str[start:])
-			break
-		}
-		// j now points at the closing '}'
-		end := j
-		replacement, err := resolve(str[start : end+1])
+		replacement, err := resolve(part.Expr)
 		if err != nil {
 			return "", err
 		}
 		result.WriteString(replacement)
-		i = end + 1
 	}
 	return result.String(), nil
 }
 
-// replaceEmbeddedExpressions substitutes embedded {$...} expressions with their
-// resolved values for templating (values and headers). A failed evaluation keeps
-// the original expression literal.
+// replaceEmbeddedExpressions renders every closed {$...} token in str through
+// the shared template parser. Evaluation failures leave the original token
+// verbatim (lenient payload/header rendering semantics).
 func (e *exampleEngine) replaceEmbeddedExpressions(str string, eval runtime.Evaluator) (string, error) {
-	return e.scanEmbeddedExpressions(str, func(expr string) (string, error) {
-		value, err := eval.Evaluate(expr)
+	var result strings.Builder
+	for _, part := range runtime.ParseTemplate(str) {
+		if !part.IsExpression() {
+			result.WriteString(part.Literal)
+			continue
+		}
+		value, err := eval.Evaluate(part.Expr)
 		if err != nil {
-			// If evaluation fails, keep the original expression
-			return expr, nil
+			result.WriteString(part.Expr)
+			continue
 		}
-		if v, ok := value.(string); ok {
-			return v, nil
-		}
-		b, err := json.Marshal(value)
+		text, err := runtime.FormatTemplateValue(value)
 		if err != nil {
-			return expr, nil
+			result.WriteString(part.Expr)
+			continue
 		}
-		return string(b), nil
-	})
+		result.WriteString(text)
+	}
+	return result.String(), nil
 }
 
 // resolveStateKey resolves runtime expressions in an x-mock-set-state key. Every
@@ -114,51 +80,17 @@ func (e *exampleEngine) resolveStateKey(str string, eval runtime.Evaluator) (str
 }
 
 func (e *exampleEngine) evaluateExpressionInString(str string, eval runtime.Evaluator) (string, error) {
-	// First, check if the whole string is a runtime expression (optimization)
-	if isWholeExpression(str) {
-		result, err := eval.Evaluate(str)
+	// First, check if the whole string is exactly one runtime expression
+	// (optimization; whole-string evaluation errors propagate).
+	if parts := runtime.ParseTemplate(str); len(parts) == 1 && parts[0].IsExpression() {
+		result, err := eval.Evaluate(parts[0].Expr)
 		if err != nil {
 			return "", err
 		}
-		// Convert result to string
-		switch v := result.(type) {
-		case string:
-			return v, nil
-		default:
-			b, err := json.Marshal(v)
-			if err != nil {
-				return "", err
-			}
-			return string(b), nil
-		}
+		return runtime.FormatTemplateValue(result)
 	}
 	// Otherwise replace embedded expressions
 	return e.replaceEmbeddedExpressions(str, eval)
-}
-
-// isWholeExpression reports whether str is exactly one balanced {$...}
-// expression (including nested {$...} sub-expressions), as opposed to a string
-// with surrounding literal text or several expressions. A nested whole-value
-// expression must be evaluated as a value, not stringified as template text.
-func isWholeExpression(str string) bool {
-	if !strings.HasPrefix(str, "{$") || !strings.HasSuffix(str, "}") {
-		return false
-	}
-	depth := 0
-	for i := 0; i < len(str); i++ {
-		if str[i] == '{' && i+1 < len(str) && str[i+1] == '$' {
-			depth++
-			i++
-			continue
-		}
-		if str[i] == '}' {
-			depth--
-			if depth == 0 {
-				return i == len(str)-1
-			}
-		}
-	}
-	return false
 }
 
 // maxEvaluationDepth bounds recursive templating of nested values so a
@@ -181,8 +113,8 @@ func (e *exampleEngine) evaluateValueDepth(val any, eval runtime.Evaluator, dept
 	// Handle strings: they may contain embedded runtime expressions
 	if str, ok := val.(string); ok {
 		// Check if the whole string is a single runtime expression (no other characters)
-		if isWholeExpression(str) {
-			return eval.Evaluate(str)
+		if parts := runtime.ParseTemplate(str); len(parts) == 1 && parts[0].IsExpression() {
+			return eval.Evaluate(parts[0].Expr)
 		}
 		// Otherwise replace embedded expressions
 		return e.replaceEmbeddedExpressions(str, eval)

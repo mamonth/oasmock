@@ -50,7 +50,7 @@ func (e *exampleEngine) renderAsyncReply(mapping *RouteMapping, in InboundMessag
 
 	// Dynamic examples injected via the management API take priority. A WS
 	// receive connect snapshot skips conditioned reply examples while keeping
-	// the legacy unconditional override (design D2, RS.MAPI.53).
+	// the legacy unconditional override (design D2, RS.MAPI.73).
 	var dyn *dynamicExample
 	if in.Intent == RenderIntentReceiveSnapshot {
 		dyn, _ = e.registry.selectUnconditionedDynamic(key, evaluator)
@@ -86,7 +86,7 @@ func (e *exampleEngine) renderDynamicAsyncReply(dyn *dynamicExample, evaluator r
 }
 
 // renderHeadersFresh renders header templates into a new map per match so the
-// stored example is never mutated or leaked between requests (RS.MAPI.61).
+// stored example is never mutated or leaked between requests (RS.MAPI.81).
 func (e *exampleEngine) renderHeadersFresh(headers map[string]string, evaluator runtime.Evaluator) map[string]string {
 	if headers == nil {
 		return nil
@@ -99,6 +99,25 @@ func (e *exampleEngine) renderHeadersFresh(headers map[string]string, evaluator 
 			continue
 		}
 		out[k] = resolved
+	}
+	return out
+}
+
+// renderStaticExampleHeaders renders a static spec example's declared headers
+// at match time into a fresh map (RS.EXT.38, RS.ATM.14).
+func (e *exampleEngine) renderStaticExampleHeaders(example *MessageExampleView, evaluator runtime.Evaluator) map[string]string {
+	headersMap, ok := extensions.ValueHeaders(example)
+	if !ok || len(headersMap) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headersMap))
+	for k, val := range headersMap {
+		if str, ok := e.resolveHeaderValue(val, evaluator); ok {
+			out[k] = str
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -156,7 +175,8 @@ func (e *exampleEngine) renderMessageSpecsResult(messages []*loader.MessageSpec,
 			return ReplyResult{}, err
 		}
 		delay, _ := extensions.ValueDelay(example)
-		return ReplyResult{Produced: true, Payload: body, DelayMs: delay}, nil
+		headers := e.renderStaticExampleHeaders(example, evaluator)
+		return ReplyResult{Produced: true, Payload: body, Headers: headers, DelayMs: delay}, nil
 	}
 	return ReplyResult{Produced: false}, nil
 }
@@ -186,9 +206,21 @@ func (e *exampleEngine) asyncRequestSource(in InboundMessage) *runtime.RequestSo
 		PathParams:  in.PathParams,
 		QueryParams: in.QueryParams,
 		Headers:     headers,
-		Body:        jsonPayload(in.Payload),
+		Body:        asyncRequestBody(in),
 		Cookies:     in.Cookies,
 	}
+}
+
+// asyncRequestBody parses an AsyncAPI inbound request body for the request
+// context: form-urlencoded bodies decode into named fields, other bodies use
+// the JSON parser with its raw-string fallback.
+func asyncRequestBody(in InboundMessage) any {
+	if isFormURLEncoded(in.Headers["content-type"]) {
+		if values := parseFormValues(in.Payload); values != nil {
+			return values
+		}
+	}
+	return jsonPayload(in.Payload)
 }
 
 // selectAsyncExample selects a message example using the x-mock-* semantics

@@ -72,12 +72,20 @@ func (v *MessageExampleView) Payload() any {
 	return v.spec.Payload
 }
 
-// Headers implements extensions.ExampleValue.
+// Headers implements extensions.ExampleValue: declared AsyncAPI example
+// headers win, otherwise the x-mock-headers extension is used.
 func (v *MessageExampleView) Headers() map[string]any {
 	if v == nil || v.spec == nil {
 		return nil
 	}
-	return v.spec.Headers
+	if len(v.spec.Headers) > 0 {
+		return v.spec.Headers
+	}
+	if v.spec.Extensions == nil {
+		return nil
+	}
+	h, _ := v.spec.Extensions["x-mock-headers"].(map[string]any)
+	return h
 }
 
 func idxName(msgName string, idx int) string {

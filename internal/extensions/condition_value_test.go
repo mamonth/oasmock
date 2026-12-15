@@ -15,7 +15,7 @@ a full runtime expression string
 When EvaluateParamsMatch runs on the reply path
 Then the value expression is resolved before comparison
 
-Related spec scenarios: RS.EXT.30, RS.ATM.22
+Related spec scenarios: RS.EXT.30, RS.ATM.28
 */
 func TestEvaluateParamsMatch_ReplyConditionValueEvaluated(t *testing.T) {
 	t.Parallel()
@@ -37,7 +37,7 @@ payload with type subscribe
 When EvaluateParamsMatch runs
 Then the condition matches using the resolved payload value
 
-Related spec scenarios: RS.ATM.22, RS.MAPI.55
+Related spec scenarios: RS.ATM.28, RS.MAPI.75
 */
 func TestEvaluateParamsMatch_ReplyConditionValueMessagePayload(t *testing.T) {
 	t.Parallel()
@@ -52,6 +52,48 @@ func TestEvaluateParamsMatch_ReplyConditionValueMessagePayload(t *testing.T) {
 	ok, err := EvaluateParamsMatch(ParamsMatch{"{$request.query.type}": "{$message.payload.type}"}, eval)
 	require.NoError(t, err)
 	assert.True(t, ok, "resolved expression value subscribe must match request query value")
+}
+
+/*
+Scenario: Literal strings are compared as-is on both sides of a condition
+Given reply conditions using a literal key with an expression value and an
+expression key with a literal value
+When EvaluateParamsMatch runs
+Then strings without {$...} are never interpolated or evaluated as expressions
+
+Related spec scenarios: RS.EXT.30, RS.ATM.28, RS.MAPI.75
+*/
+func TestEvaluateParamsMatch_LiteralAndExpressionSides(t *testing.T) {
+	t.Parallel()
+
+	evalFor := func(payloadType string) runtime.Evaluator {
+		eval := runtime.NewEvaluator()
+		eval.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+			Payload: map[string]any{"type": payloadType},
+		})
+		return eval
+	}
+
+	tests := []struct {
+		name    string
+		payload string
+		pm      ParamsMatch
+		want    bool
+	}{
+		{name: "literal key expression value match", payload: "type", pm: ParamsMatch{"type": "{$message.payload.type}"}, want: true},
+		{name: "literal key expression value mismatch", payload: "subscribe", pm: ParamsMatch{"type": "{$message.payload.type}"}, want: false},
+		{name: "expression key literal value match", payload: "type", pm: ParamsMatch{"{$message.payload.type}": "type"}, want: true},
+		{name: "expression key literal value subscribe", payload: "subscribe", pm: ParamsMatch{"{$message.payload.type}": "subscribe"}, want: true},
+		{name: "string without braces stays literal", payload: "subscribe", pm: ParamsMatch{"{$message.payload.type}": "$message.payload.type"}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := EvaluateParamsMatch(tt.pm, evalFor(tt.payload))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 /*
@@ -96,4 +138,144 @@ func TestEvaluateParamsMatch_ConnectionValueResolves(t *testing.T) {
 	ok, err := EvaluateParamsMatch(pm, eval)
 	require.NoError(t, err)
 	assert.True(t, ok)
+}
+
+/*
+Scenario: Embedded templates in condition keys and values are interpolated
+Given reply conditions using embedded {$...} templates on either or both sides
+When EvaluateParamsMatch runs against a matching message context
+Then every template token is rendered and the condition matches only when both
+rendered sides are equal
+
+Related spec scenarios: RS.EXT.41, RS.EXT.30, RS.ATM.31
+*/
+func TestEvaluateParamsMatch_EmbeddedTemplates(t *testing.T) {
+	t.Parallel()
+
+	eval := func() runtime.Evaluator {
+		e := runtime.NewEvaluator()
+		e.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+			Payload: map[string]any{"kind": "1", "b": "1"},
+		})
+		return e
+	}
+
+	tests := []struct {
+		name string
+		pm   ParamsMatch
+		want bool
+	}{
+		{name: "embedded template key", pm: ParamsMatch{"pre-{$message.payload.kind}": "pre-1"}, want: true},
+		{name: "embedded template value", pm: ParamsMatch{"pre-1": "pre-{$message.payload.kind}"}, want: true},
+		{name: "embedded templates both sides", pm: ParamsMatch{"pre-{$message.payload.kind}": "pre-{$message.payload.b}"}, want: true},
+		{name: "multiple templates in key", pm: ParamsMatch{"{$message.payload.kind}-{$message.payload.b}": "1-1"}, want: true},
+		{name: "embedded template mismatch", pm: ParamsMatch{"pre-{$message.payload.kind}": "pre-2"}, want: false},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := EvaluateParamsMatch(tt.pm, eval())
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+/*
+Scenario: Rendered string operands compare with exact string equality
+Given string condition operands that render to numerically equal but textually
+different strings, and non-string condition values
+When EvaluateParamsMatch runs
+Then string vs string uses exact equality, while string vs number keeps
+existing numeric coercion and schema conditions keep typed keys
+
+Related spec scenarios: RS.EXT.42, RS.ATM.31
+*/
+func TestEvaluateParamsMatch_StringComparisonExact(t *testing.T) {
+	t.Parallel()
+
+	eval := func() runtime.Evaluator {
+		e := runtime.NewEvaluator()
+		e.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+			Payload: map[string]any{"pad": "042", "plain": "42", "num": float64(42)},
+		})
+		return e
+	}
+
+	tests := []struct {
+		name string
+		pm   ParamsMatch
+		want bool
+	}{
+		{name: "equal strings match", pm: ParamsMatch{"{$message.payload.plain}": "42"}, want: true},
+		{name: "numeric strings are not string equal", pm: ParamsMatch{"{$message.payload.pad}": "{$message.payload.plain}"}, want: false},
+		{name: "string equals number via coercion", pm: ParamsMatch{"042": float64(42)}, want: true},
+		{name: "full expression key stringifies number", pm: ParamsMatch{"{$message.payload.num}": "42"}, want: true},
+		{name: "string value preserves exact comparison", pm: ParamsMatch{"{$message.payload.pad}": "42"}, want: false},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := EvaluateParamsMatch(tt.pm, eval())
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+/*
+Scenario: Embedded template evaluation failures fail closed
+Given a condition template referencing a missing message payload path
+When EvaluateParamsMatch runs
+Then the condition does not match and returns no error
+
+Related spec scenarios: RS.EXT.29, RS.EXT.41
+*/
+func TestEvaluateParamsMatch_EmbeddedTemplateFailureFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	eval := runtime.NewEvaluator()
+	eval.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+		Payload: map[string]any{"present": "yes"},
+	})
+
+	for _, pm := range []ParamsMatch{
+		{"pre-{$message.payload.missing}": "pre-value"},
+		{"pre-value": "pre-{$message.payload.missing}"},
+	} {
+		got, err := EvaluateParamsMatch(pm, eval)
+		require.NoError(t, err)
+		assert.False(t, got, "missing template source must fail closed for %v", pm)
+	}
+}
+
+/*
+Scenario: JSON-schema condition with an embedded-template key
+Given a JSON-schema condition value whose key contains an embedded template
+When EvaluateParamsMatch runs
+Then the rendered key string is validated against the schema
+
+Related spec scenarios: RS.EXT.45, RS.EXT.2
+*/
+func TestEvaluateParamsMatch_SchemaKeyEmbeddedTemplate(t *testing.T) {
+	t.Parallel()
+
+	eval := runtime.NewEvaluator()
+	eval.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+		Payload: map[string]any{"kind": "abc"},
+	})
+
+	pm := ParamsMatch{
+		"pre-{$message.payload.kind}": map[string]any{
+			"type":    "string",
+			"pattern": "^pre-abc$",
+		},
+	}
+	got, err := EvaluateParamsMatch(pm, eval)
+	require.NoError(t, err)
+	assert.True(t, got)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gorilla/websocket"
 	"github.com/mamonth/oasmock/internal/asyncapi"
@@ -111,7 +112,8 @@ type signalRConnection struct {
 	// path is the concrete upgrade path (including any path-parameter values,
 	// e.g. a per-account {accountId} segment) for per-account addressing
 	// (RS.SHR.26).
-	path string
+	path       string
+	pathParams map[string]string
 }
 
 // signalRStream is an open client-initiated stream over a channel.
@@ -119,6 +121,11 @@ type signalRStream struct {
 	invocationID string
 	channelID    string
 	connID       string
+	// pending is true until the initial snapshot has been written; pending
+	// streams still route pushes behind the snapshot on the ordered scheduler
+	// but are not reported as open streams until the snapshot write begins.
+	pending  atomic.Bool
+	canceled atomic.Bool
 }
 
 // newSignalRHub creates a hub for a document with root x-signalr.
@@ -253,16 +260,21 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 		wr.close()
 	})
 
+	pathParams := addressParams(r)
+	if len(pathParams) == 0 {
+		pathParams = extractPatternParams(h.upgradePath(), r.URL.Path)
+	}
 	sc := &signalRConnection{
-		id:        connID,
-		token:     token,
-		conn:      conn,
-		writer:    wr,
-		scheduler: scheduler,
-		streams:   make(map[string]*signalRStream),
-		query:     r.URL.Query(),
-		headers:   lowerHeaderKeys(r.Header),
-		path:      r.URL.Path,
+		id:         connID,
+		token:      token,
+		conn:       conn,
+		writer:     wr,
+		scheduler:  scheduler,
+		streams:    make(map[string]*signalRStream),
+		query:      r.URL.Query(),
+		headers:    lowerHeaderKeys(r.Header),
+		path:       r.URL.Path,
+		pathParams: pathParams,
 	}
 	h.conns.register(sc)
 

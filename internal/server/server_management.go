@@ -103,7 +103,12 @@ type addExampleRequest struct {
 	Validate   *bool          `json:"validate"`
 	TTL        int            `json:"ttl"`
 	Conditions map[string]any `json:"conditions"`
-	Response   struct {
+	// intervalSet and delaySet record whether the async-only timing fields
+	// were present in the request body. Presence matters for sync targets
+	// because zero/negative values must still be rejected (RS.MAPI.28).
+	intervalSet bool
+	delaySet    bool
+	Response    struct {
 		Code    int               `json:"code"`
 		Headers map[string]string `json:"headers"`
 		Body    any               `json:"body"`
@@ -187,26 +192,26 @@ func responseSchemaFor(responses *openapi3.Responses, code int) *openapi3.Schema
 	return nil
 }
 
-// rejectRemovedMatchField rejects a stale top-level `match` field (RS.MAPI.37):
-// the async-only selector was removed in favor of the unified `conditions`, so
-// a body still carrying it must never be silently registered without its
-// selection conditions.
-func rejectRemovedMatchField(bodyBytes []byte) error {
+// decodeRawRequestFields decodes the raw request object. It rejects a stale
+// top-level `match` field the async-only selector was removed in favor of the
+// unified `conditions` (RS.MAPI.37), and returns the raw field map so field
+// presence can be checked even for zero values.
+func decodeRawRequestFields(bodyBytes []byte) (map[string]any, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
-		return fmt.Errorf("invalid JSON")
+		return nil, fmt.Errorf("invalid JSON")
 	}
 	if _, ok := raw["match"]; ok {
-		return fmt.Errorf("'match' is removed; use 'conditions'")
+		return nil, fmt.Errorf("'match' is removed; use 'conditions'")
 	}
-	return nil
+	return raw, nil
 }
 
 // rejectSyncTimingFields rejects the async-only timing fields on an OpenAPI
 // (sync) target (RS.MAPI.28): interval/delay are only meaningful for AsyncAPI
-// routes.
+// routes, and presence is rejected even when the JSON value is zero.
 func rejectSyncTimingFields(req *addExampleRequest) error {
-	if req.Interval > 0 || req.Delay > 0 {
+	if req.intervalSet || req.delaySet {
 		return fmt.Errorf("'interval' and 'delay' are only valid on an AsyncAPI target")
 	}
 	return nil
@@ -222,13 +227,16 @@ func decodeAddExampleRequest(r *http.Request) (*addExampleRequest, error) {
 	if err := validateAddExampleRequest(bodyBytes); err != nil {
 		return nil, err
 	}
-	if err := rejectRemovedMatchField(bodyBytes); err != nil {
+	raw, err := decodeRawRequestFields(bodyBytes)
+	if err != nil {
 		return nil, err
 	}
 	var req addExampleRequest
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		return nil, fmt.Errorf("invalid JSON")
 	}
+	_, req.intervalSet = raw["interval"]
+	_, req.delaySet = raw["delay"]
 	if req.Response.Code == 0 || (req.Path == "" && req.Channel == "") {
 		return nil, fmt.Errorf("missing required fields")
 	}

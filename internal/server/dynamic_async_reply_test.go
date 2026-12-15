@@ -56,6 +56,8 @@ channels:
             x-mock-match:
               '{$message.payload.method}': subscribe
           - name: delayed-static
+            headers:
+              X-Static: '{$state.mark}'
             payload:
               source: static-delayed
             x-mock-match:
@@ -67,6 +69,13 @@ channels:
             x-mock-once: true
             x-mock-match:
               '{$message.payload.kind}': once
+          - name: ext-header
+            x-mock-headers:
+              X-Mock: '{$message.payload.kind}'
+            payload:
+              source: static-xheader
+            x-mock-match:
+              '{$message.payload.kind}': xhdr
           - name: fallback
             payload:
               source: static-fallback
@@ -179,7 +188,7 @@ and out-of-range delays
 When POST /_mock/examples is called
 Then each request returns HTTP 400 and registers nothing
 
-Related spec scenarios: RS.MAPI.27, RS.MAPI.28, RS.MAPI.29, RS.MAPI.35, RS.MAPI.37, RS.MAPI.43, RS.MAPI.44, RS.MAPI.56, RS.MAPI.57, RS.MAPI.62
+Related spec scenarios: RS.MAPI.27, RS.MAPI.28, RS.MAPI.29, RS.MAPI.35, RS.MAPI.37, RS.MAPI.63, RS.MAPI.64, RS.MAPI.76, RS.MAPI.77, RS.MAPI.82, RS.MAPI.84, RS.MAPI.85
 */
 func TestDynamicReply_StrictValidation(t *testing.T) {
 	t.Parallel()
@@ -206,6 +215,8 @@ func TestDynamicReply_StrictValidation(t *testing.T) {
 		{name: "delay fractional", body: `{"channel":"/alerts","delay":1.5,"response":{"code":200,"body":{"a":1}}}`},
 		{name: "connection only ws", body: `{"channel":"/alerts","conditions":{"{$connection.id}":"c1"},"response":{"code":200,"body":{"a":1}}}`},
 		{name: "literal only", body: `{"channel":"/alerts","conditions":{"kind":"tick"},"response":{"code":200,"body":{"a":1}}}`},
+		{name: "literal only with unclosed template text", body: `{"channel":"/alerts","conditions":{"kind":"echo {$message.payload.kind"},"response":{"code":200,"body":{"a":1}}}`},
+		{name: "templated event identity", body: `{"channel":"/alerts","conditions":{"{$event.name}":"order-{$state.tenant}"},"response":{"code":200,"body":{"a":1}}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,7 +237,7 @@ Given an AsyncAPI target and a request with no conditions and no interval
 When POST /_mock/examples succeeds
 Then the example is stored in the dynamic example registry, not runtimeExamples
 
-Related spec scenarios: RS.MAPI.36, RS.MAPI.48
+Related spec scenarios: RS.MAPI.36
 */
 func TestDynamicReply_UnconditionalRegistrationInDynamicRegistry(t *testing.T) {
 	t.Parallel()
@@ -258,7 +269,7 @@ When an inbound request carries query, cookies, headers, and a JSON body
 Then the response uses the declared status, fresh rendered headers, the user
 Content-Type verbatim, and the rendered body
 
-Related spec scenarios: RS.MAPI.50, RS.MAPI.61, RS.ASP.17, RS.ATM.24
+Related spec scenarios: RS.MAPI.70, RS.MAPI.81, RS.ASP.17, RS.ATM.30
 */
 func TestDynamicReply_HTTPStatusHeadersContentType(t *testing.T) {
 	t.Parallel()
@@ -308,7 +319,7 @@ Given a dynamic HTTP reply with a templated header
 When two requests carry different payload values
 Then each response renders its own value and the stored example is not mutated
 
-Related spec scenarios: RS.MAPI.61, RS.ASP.15
+Related spec scenarios: RS.MAPI.81, RS.ASP.15
 */
 func TestDynamicReply_HTTPHeadersFreshPerRequest(t *testing.T) {
 	t.Parallel()
@@ -387,7 +398,7 @@ Given a dynamic HTTP reply with request-context conditions
 When an inbound request does not satisfy them
 Then the dynamic example is not selected and the static fallback is used
 
-Related spec scenarios: RS.ATM.19, RS.MAPI.45
+Related spec scenarios: RS.ATM.25, RS.MAPI.65
 */
 func TestDynamicReply_HTTPContextConditions(t *testing.T) {
 	t.Parallel()
@@ -456,7 +467,7 @@ Given two matching dynamic replies and a matching static reply
 When an inbound message arrives
 Then the first registered dynamic reply is selected and static is not
 
-Related spec scenarios: RS.MAPI.46, RS.MAPI.47, RS.ASP.13
+Related spec scenarios: RS.MAPI.66, RS.MAPI.67, RS.ASP.13
 */
 func TestDynamicReply_PrecedenceAndFallback(t *testing.T) {
 	t.Parallel()
@@ -486,7 +497,7 @@ Given a once dynamic reply and a static spec fallback
 When the first request matches and a second request arrives
 Then the first response is dynamic and the second falls back to static
 
-Related spec scenarios: RS.ASP.13, RS.MAPI.47
+Related spec scenarios: RS.ASP.13, RS.MAPI.67
 */
 func TestDynamicReply_FallsBackToStaticAfterConsumption(t *testing.T) {
 	t.Parallel()
@@ -517,7 +528,7 @@ Given a reply condition whose value is a full runtime expression
 When the inbound message resolves both key and value to the same value
 Then the condition matches instead of comparing the literal expression text
 
-Related spec scenarios: RS.EXT.30, RS.ATM.22, RS.MAPI.55
+Related spec scenarios: RS.EXT.30, RS.ATM.28, RS.MAPI.75
 */
 func TestDynamicReply_ConditionValueExpressions(t *testing.T) {
 	t.Parallel()
@@ -533,6 +544,39 @@ func TestDynamicReply_ConditionValueExpressions(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal(t, "expression", body["source"])
+
+	registerReplyExample(t, ts.URL, `{"channel":"/employees","conditions":{"type":"{$message.payload.expect}"},"response":{"code":200,"body":{"source":"literal-key"}}}`)
+	resp2, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"literal","expect":"type"}`))
+	require.NoError(t, err)
+	defer resp2.Body.Close() //nolint:errcheck
+	var body2 map[string]any
+	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&body2))
+	assert.Equal(t, "literal-key", body2["source"])
+}
+
+/*
+Scenario: Embedded template reply conditions register and match
+Given a dynamic reply condition using embedded template text on the key and
+value sides
+When a matching inbound HTTP message arrives
+Then the example registers as a reply and matches on the rendered strings
+
+Related spec scenarios: RS.MAPI.83, RS.EXT.41, RS.ATM.31
+*/
+func TestDynamicReply_EmbeddedTemplateConditions(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"channel":"/employees","conditions":{"pre-{$message.payload.kind}":"pre-{$request.body.type}"},"response":{"code":200,"body":{"source":"embedded"}}}`)
+	resp, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"subscribe","type":"subscribe"}`))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "embedded", body["source"])
 }
 
 /*
@@ -541,7 +585,7 @@ Given a once reply example whose state condition initially evaluates false
 When it falls through and the state later satisfies the condition
 Then the once example is still eligible and matches
 
-Related spec scenarios: RS.ATM.23, RS.EXT.29, RS.EXT.40
+Related spec scenarios: RS.ATM.29, RS.EXT.29, RS.EXT.40
 */
 func TestDynamicReply_NonMatchDoesNotConsumeOnce(t *testing.T) {
 	t.Parallel()
@@ -576,7 +620,7 @@ reply
 When they arrive simultaneously
 Then exactly one consumer selects each one-shot example
 
-Related spec scenarios: RS.MAPI.60, RS.ATM.21
+Related spec scenarios: RS.MAPI.80, RS.ATM.27
 */
 func TestDynamicReply_ConcurrentOnceAtomic(t *testing.T) {
 	t.Parallel()
@@ -650,7 +694,7 @@ Given a once dynamic HTTP reply with a delay
 When the client cancels during the delay
 Then no response is written and the once example stays consumed
 
-Related spec scenarios: RS.ASP.16, RS.MAPI.58
+Related spec scenarios: RS.ASP.16, RS.MAPI.78
 */
 func TestDynamicReply_HTTPCancelConsumesOnce(t *testing.T) {
 	t.Parallel()
@@ -692,7 +736,7 @@ When the request is still waiting in the reply delay
 Then history already contains the single inbound exchange and it is not rewritten
 after cancellation
 
-Related spec scenarios: RS.MAPI.59, RS.ASP.16
+Related spec scenarios: RS.MAPI.79, RS.ASP.16
 */
 func TestDynamicReply_HistoryDuringDelay(t *testing.T) {
 	t.Parallel()
@@ -734,7 +778,12 @@ func TestDynamicReply_StaticDelayApplied(t *testing.T) {
 	srv := newDynamicReplyServer(t)
 	ts := httptest.NewServer(srv.router)
 	defer ts.Close() //nolint:errcheck
+	srv.stateStore.Set("", "mark", "before")
 
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		srv.stateStore.Set("", "mark", "after")
+	}()
 	start := time.Now()
 	resp, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"delayed"}`))
 	require.NoError(t, err)
@@ -743,7 +792,33 @@ func TestDynamicReply_StaticDelayApplied(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal(t, "static-delayed", body["source"])
+	assert.Equal(t, "before", resp.Header.Get("X-Static"), "static reply headers are rendered at match time")
 	assert.GreaterOrEqual(t, elapsed, 100*time.Millisecond)
+}
+
+/*
+Scenario: Static reply x-mock-headers are rendered and applied
+Given a static AsyncAPI reply example declaring x-mock-headers with a template
+When a matching HTTP request arrives
+Then the response carries the rendered header value
+
+Related spec scenarios: RS.EXT.38, RS.ATM.14
+*/
+func TestDynamicReply_StaticXMockHeaders(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	resp, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"xhdr"}`))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "xhdr", resp.Header.Get("X-Mock"))
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "static-xheader", body["source"])
 }
 
 /*
@@ -753,7 +828,7 @@ When a client connects and then sends a matching inbound frame
 Then the connect snapshot is the emission example and the inbound frame receives
 the dynamic reply
 
-Related spec scenarios: RS.MAPI.52, RS.MAPI.53, RS.ASP.18, RS.ASP.19
+Related spec scenarios: RS.MAPI.72, RS.MAPI.73, RS.ASP.18, RS.ASP.19
 */
 func TestDynamicReply_WSSnapshotAndInboundFrame(t *testing.T) {
 	t.Parallel()
@@ -779,7 +854,7 @@ Given a WS receive channel with an unconditional dynamic reply
 When a client connects
 Then the dynamic example overrides the initial connect snapshot
 
-Related spec scenarios: RS.MAPI.53, RS.ASP.19
+Related spec scenarios: RS.MAPI.73, RS.ASP.19
 */
 func TestDynamicReply_UnconditionalOverridesSnapshot(t *testing.T) {
 	t.Parallel()
@@ -788,10 +863,12 @@ func TestDynamicReply_UnconditionalOverridesSnapshot(t *testing.T) {
 	ts := httptest.NewServer(srv.router)
 	defer ts.Close() //nolint:errcheck
 
-	registerReplyExample(t, ts.URL, `{"channel":"/alerts","response":{"code":200,"body":{"msg":"override"}}}`)
+	registerReplyExample(t, ts.URL, `{"channel":"/alerts","delay":120,"response":{"code":200,"body":{"msg":"override"}}}`)
+	start := time.Now()
 	conn := dialWS(t, ts.URL, "/alerts")
 	snapshot := readWSFrame(t, conn, 2*time.Second)
 	assert.JSONEq(t, `{"msg":"override"}`, snapshot)
+	assert.GreaterOrEqual(t, time.Since(start), 80*time.Millisecond, "receive snapshot honors reply delay")
 }
 
 /*
@@ -864,7 +941,7 @@ When frames arrive on a connection with matching metadata
 Then the connection-conditioned reply matches, the header-conditioned reply
 fails closed, and no per-frame headers are invented
 
-Related spec scenarios: RS.MAPI.54, RS.EXT.40, RS.ATM.20, RS.ATM.19
+Related spec scenarios: RS.MAPI.74, RS.EXT.40, RS.ATM.26, RS.ATM.25
 */
 func TestDynamicReply_WSConnectionContextAndHeaderIsolation(t *testing.T) {
 	t.Parallel()
@@ -892,7 +969,7 @@ Given a dynamic reply conditioned on the inbound payload and channel parameter
 When a matching WS frame arrives on a parameterized channel
 Then the reply is selected using payload and channel context
 
-Related spec scenarios: RS.ATM.19, RS.MAPI.45
+Related spec scenarios: RS.ATM.25, RS.MAPI.65
 */
 func TestDynamicReply_WSChannelAndPayloadContext(t *testing.T) {
 	t.Parallel()
@@ -920,7 +997,7 @@ Given a WS dynamic reply declaring code and headers
 When a matching frame arrives
 Then the server writes only the rendered body payload
 
-Related spec scenarios: RS.MAPI.51
+Related spec scenarios: RS.MAPI.71
 */
 func TestDynamicReply_WSIgnoresCodeAndHeaders(t *testing.T) {
 	t.Parallel()
@@ -941,7 +1018,7 @@ Given a once dynamic WS reply with a delay
 When the connection closes during the delay and reconnects
 Then the one-shot stays consumed and the later frame falls through
 
-Related spec scenarios: RS.MAPI.58, RS.ASP.22
+Related spec scenarios: RS.MAPI.78, RS.ASP.22
 */
 func TestDynamicReply_WSDisconnectConsumesOnce(t *testing.T) {
 	t.Parallel()
@@ -953,9 +1030,11 @@ func TestDynamicReply_WSDisconnectConsumesOnce(t *testing.T) {
 	registerReplyExample(t, ts.URL, `{"channel":"/empty","conditions":{"{$message.payload.kind}":"disc"},"once":true,"delay":150,"response":{"code":200,"body":{"source":"once"}}}`)
 	conn := dialWS(t, ts.URL, "/empty")
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"disc"}`)))
+	require.Eventually(t, func() bool { return len(srv.historyStore.GetAll()) == 1 }, time.Second, 5*time.Millisecond)
 	require.NoError(t, conn.Close())
 
 	time.Sleep(200 * time.Millisecond)
+	require.Len(t, srv.historyStore.GetAll(), 1, "disconnect must not duplicate or rewrite history")
 	conn2 := dialWS(t, ts.URL, "/empty")
 	require.NoError(t, conn2.WriteMessage(websocket.TextMessage, []byte(`{"kind":"disc"}`)))
 	assert.JSONEq(t, `{}`, readWSFrame(t, conn2, 2*time.Second))
@@ -1025,6 +1104,7 @@ func TestDynamicReply_ShutdownCancelsPendingWSWrites(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
 	_, _, err := conn.ReadMessage()
 	require.Error(t, err, "pending delayed reply must not be written after shutdown")
+	require.Len(t, srv.historyStore.GetAll(), 1, "shutdown must not rewrite inbound history")
 }
 
 /*
@@ -1034,7 +1114,7 @@ x-mock-delay
 When the server loads the schema
 Then startup returns an error
 
-Related spec scenarios: RS.EXT.39, RS.MAPI.62
+Related spec scenarios: RS.EXT.39, RS.MAPI.82
 */
 func TestDynamicReply_StaticOverBoundDelayRejectedAtLoad(t *testing.T) {
 	t.Parallel()
@@ -1048,4 +1128,227 @@ func TestDynamicReply_StaticOverBoundDelayRejectedAtLoad(t *testing.T) {
 	}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "delay")
+}
+
+/*
+Scenario: Render error consumes a one-shot dynamic reply
+Given a once dynamic reply whose response body fails to render
+When it is selected and a later request matches the same conditions
+Then the first request gets an error, the example stays consumed, and the
+second falls through without reusing it
+
+Related spec scenarios: RS.MAPI.78
+*/
+func TestDynamicReply_RenderErrorConsumesOnce(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"channel":"/employees","conditions":{"{$message.payload.kind}":"err"},"once":true,"response":{"code":200,"body":{"bad":"{$unknown.source}"}}}`)
+
+	resp, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"err"}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+
+	resp2, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"err"}`))
+	require.NoError(t, err)
+	defer resp2.Body.Close() //nolint:errcheck
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&body))
+	assert.Equal(t, "static-fallback", body["source"], "failed once reply must not be reused")
+}
+
+/*
+Scenario: Deleting a dynamic reply removes selection and its once marker
+Given a registered dynamic reply that has been consumed once
+When DELETE /_mock/examples/{id} is called
+Then the example is no longer selected and its once marker is gone
+
+Related spec scenarios: RS.MAPI.68
+*/
+func TestDynamicReply_DeleteRemovesSelectionAndOnceMarker(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	id := registerReplyExample(t, ts.URL, `{"channel":"/employees","conditions":{"{$message.payload.kind}":"del"},"once":true,"response":{"code":200,"body":{"source":"dynamic-del"}}}`)
+	resp, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"del"}`))
+	require.NoError(t, err)
+	resp.Body.Close() //nolint:errcheck
+	require.True(t, srv.registry.isOnceUsed(id))
+
+	req, err := http.NewRequest(http.MethodDelete, ts.URL+"/_mock/examples/"+id, nil)
+	require.NoError(t, err)
+	delResp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	delResp.Body.Close() //nolint:errcheck
+	require.Equal(t, http.StatusOK, delResp.StatusCode)
+	assert.False(t, srv.registry.isOnceUsed(id), "delete must remove the once marker")
+
+	resp2, err := http.Post(ts.URL+"/employees", "application/json", strings.NewReader(`{"kind":"del"}`))
+	require.NoError(t, err)
+	defer resp2.Body.Close() //nolint:errcheck
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&body))
+	assert.Equal(t, "static-fallback", body["source"])
+}
+
+/*
+Scenario: HTTP async request body context parses form-urlencoded bodies
+Given an HTTP async request with application/x-www-form-urlencoded body
+When a dynamic reply condition references {$request.body.<field>}
+Then the form field is available in the request context
+
+Related spec scenarios: RS.ATM.30
+*/
+func TestDynamicReply_HTTPFormBodyContext(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"channel":"/employees","conditions":{"{$request.body.orderId}":"abc"},"response":{"code":200,"body":{"source":"form-match"}}}`)
+	resp, err := http.Post(ts.URL+"/employees", "application/x-www-form-urlencoded", strings.NewReader("orderId=abc"))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, "form-match", body["source"])
+}
+
+/*
+Scenario: WS read loop keeps processing frames during a delayed reply
+Given a delayed WS reply is pending
+When a second frame arrives during the delay
+Then the server records/handles it immediately while reply writes preserve
+match order
+
+Related spec scenarios: RS.ASP.14, RS.ASP.20
+*/
+func TestDynamicReply_WSReadLoopContinuesDuringDelay(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"channel":"/empty","conditions":{"{$message.payload.kind}":"slow"},"delay":400,"response":{"code":200,"body":{"n":1}}}`)
+	registerReplyExample(t, ts.URL, `{"channel":"/empty","conditions":{"{$message.payload.kind}":"fast"},"response":{"code":200,"body":{"n":2}}}`)
+
+	conn := dialWS(t, ts.URL, "/empty")
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"slow"}`)))
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"fast"}`)))
+	require.Eventually(t, func() bool { return len(srv.historyStore.GetAll()) >= 2 }, 250*time.Millisecond, 5*time.Millisecond,
+		"second frame must be processed before the first reply delay elapses")
+
+	assert.JSONEq(t, `{"n":1}`, readWSFrame(t, conn, 2*time.Second))
+	assert.JSONEq(t, `{"n":2}`, readWSFrame(t, conn, 2*time.Second))
+}
+
+/*
+Scenario: Raw WS frames do not expose per-message headers
+Given a dynamic reply conditioned only on {$message.headers.*}
+When a client connects with an upgrade header and sends a frame
+Then the condition fails closed (the upgrade header is only visible via
+{$connection.*})
+
+Related spec scenarios: RS.ATM.26, RS.EXT.40
+*/
+func TestDynamicReply_WSRawHeaderFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	srv := newDynamicReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"channel":"/empty","conditions":{"{$message.headers.x-tenant}":"acme"},"response":{"code":200,"body":{"source":"invented-headers"}}}`)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/empty"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Tenant": {"acme"}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"any"}`)))
+	assert.JSONEq(t, `{}`, readWSFrame(t, conn, 2*time.Second), "message.headers must not be invented from upgrade metadata")
+}
+
+/*
+Scenario: Dynamic reply registry keys isolate HTTP and WS on the same address
+Given an HTTP and a WS route with the same channel address
+When a dynamic reply is registered for HTTP
+Then a WS request on that address does not select it
+
+Related spec scenarios: RS.MAPI.69, RS.SHR.34
+*/
+func TestDynamicReply_ProtocolIsolationHTTPWS(t *testing.T) {
+	t.Parallel()
+
+	const isoDoc = `asyncapi: 3.0.0
+info:
+  title: Isolation
+  version: 1.0.0
+channels:
+  sharedHttp:
+    address: /shared
+    messages:
+      m:
+        examples:
+          - name: static-http
+            payload:
+              source: static-http
+  sharedWs:
+    address: /shared
+    bindings:
+      ws:
+        method: GET
+    messages:
+      m:
+        examples:
+          - name: static-ws
+            payload:
+              source: static-ws
+operations:
+  sendHttp:
+    action: send
+    channel:
+      $ref: '#/channels/sharedHttp'
+    bindings:
+      http:
+        method: POST
+  sendWs:
+    action: send
+    channel:
+      $ref: '#/channels/sharedWs'
+`
+	doc, err := asyncapi.Parse([]byte(isoDoc))
+	require.NoError(t, err)
+	srv, err := New(Config{HistorySize: DefaultHistorySize, EnableControlAPI: true}, []loader.SchemaInfo{{
+		Kind:  loader.KindAsyncAPI,
+		Async: doc,
+	}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	registerReplyExample(t, ts.URL, `{"protocol":"http","channel":"/shared","conditions":{"{$message.payload.kind}":"iso-http"},"response":{"code":200,"body":{"source":"dynamic-http"}}}`)
+	registerReplyExample(t, ts.URL, `{"protocol":"ws","channel":"/shared","conditions":{"{$message.payload.kind}":"iso-ws"},"response":{"code":200,"body":{"source":"dynamic-ws"}}}`)
+
+	resp, err := http.Post(ts.URL+"/shared", "application/json", strings.NewReader(`{"kind":"iso-http"}`))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	var httpBody map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&httpBody))
+	assert.Equal(t, "dynamic-http", httpBody["source"])
+
+	conn := dialWS(t, ts.URL, "/shared")
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"iso-ws"}`)))
+	assert.JSONEq(t, `{"source":"dynamic-ws"}`, readWSFrame(t, conn, 2*time.Second))
+
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"kind":"iso-http"}`)))
+	assert.JSONEq(t, `{"source":"static-ws"}`, readWSFrame(t, conn, 2*time.Second), "HTTP dynamic reply must not be selected on WS")
 }

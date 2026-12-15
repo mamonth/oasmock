@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,6 +46,14 @@ func signalRStreamFrame(invocationID, channelID string, args ...any) []byte {
 		"invocationId": invocationID,
 		"target":       channelID,
 		"arguments":    args,
+	})
+	return append(data, recordSeparator)
+}
+
+func signalRCancelFrame(invocationID string) []byte {
+	data, _ := json.Marshal(map[string]any{
+		"type":         5,
+		"invocationId": invocationID,
 	})
 	return append(data, recordSeparator)
 }
@@ -179,7 +188,7 @@ Given a SignalR dynamic reply conditioned on connection metadata
 When invocations arrive on connections with different query values
 Then only the matching connection selects the dynamic reply
 
-Related spec scenarios: RS.SHR.34, RS.MAPI.54, RS.EXT.40
+Related spec scenarios: RS.SHR.34, RS.MAPI.74, RS.EXT.40
 */
 func TestSignalRDynamicReply_ConnectionConditions(t *testing.T) {
 	t.Parallel()
@@ -209,4 +218,160 @@ func TestSignalRDynamicReply_ConnectionConditions(t *testing.T) {
 	usFrame := readSignalRFrame(t, us)
 	rawUS, _ := json.Marshal(usFrame.Result)
 	assert.JSONEq(t, `{"symbol":"ETH","price":3000}`, string(rawUS))
+}
+
+/*
+Scenario: Canceling a stream during its delayed snapshot prevents the write
+Given a StreamInvocation whose initial snapshot has a reply delay
+When the client cancels the invocation during the delay
+Then the snapshot is not written, the stream is not resurrected, and later
+pushes do not arrive as StreamItems for that invocation
+
+Related spec scenarios: RS.SHR.17, RS.SHR.33, RS.ASP.22
+*/
+func TestSignalRDynamicReply_CancelDuringDelayedSnapshot(t *testing.T) {
+	t.Parallel()
+
+	srv := newSignalRReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+	registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","conditions":{"{$message.payload.kind}":"slow-cancel"},"delay":250,"response":{"code":200,"body":{"dynamic":"snapshot"}}}`)
+	registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","conditions":{"{$event.name}":"levelUp"},"response":{"code":200,"body":{"emission":true}}}`)
+
+	conn := dialSignalRHub(t, ts.URL, "/hub")
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, signalRStreamFrame("s1", "priceFeed", map[string]any{"kind": "slow-cancel"})))
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, signalRCancelFrame("s1")))
+
+	// The cancel completion is queued behind the delayed snapshot slot, so
+	// read until the completion frame; no StreamItem for s1 may appear.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		require.NoError(t, conn.SetReadDeadline(deadline))
+		_, msg, err := conn.ReadMessage()
+		require.NoError(t, err)
+		var env signalREnvelope
+		require.NoError(t, json.Unmarshal(splitSignalRFrames(msg)[0], &env))
+		assert.NotEqual(t, signalRTypeStreamItem, env.Type, "canceled snapshot must not be written")
+		if env.Type == signalRTypeCompletion && env.InvocationID == "s1" {
+			break
+		}
+	}
+	assert.Empty(t, srv.hubMgr.hubs[0].conns.openStreamsForChannel("priceFeed"), "canceled stream must not be re-registered")
+
+	fire, err := http.Post(ts.URL+"/_mock/events", "application/json", strings.NewReader(`{"name":"levelUp"}`))
+	require.NoError(t, err)
+	fire.Body.Close() //nolint:errcheck
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(300*time.Millisecond)))
+	for {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		var env signalREnvelope
+		require.NoError(t, json.Unmarshal(splitSignalRFrames(msg)[0], &env))
+		if env.Type == signalRTypeStreamItem {
+			t.Fatalf("canceled stream received a StreamItem: %+v", env)
+		}
+	}
+}
+
+/*
+Scenario: SignalR reply queue overflow closes with code 1013
+Given a long-delayed SignalR reply
+When more pending reply writes than the per-connection cap accumulate
+Then the connection closes with code 1013 and reason reply queue full
+
+Related spec scenarios: RS.ASP.23
+*/
+func TestSignalRDynamicReply_QueueOverflowCloses1013(t *testing.T) {
+	t.Parallel()
+
+	srv := newSignalRReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+	registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","delay":5000,"response":{"code":200,"body":{"ok":true}}}`)
+
+	conn := dialSignalRHub(t, ts.URL, "/hub")
+	for i := 0; i <= maxPendingReplyWrites; i++ {
+		if err := conn.WriteMessage(websocket.TextMessage, signalRInvocationFrame(fmt.Sprintf("i%d", i), "getStatus", map[string]any{"kind": "flood"})); err != nil {
+			break
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var gotErr error
+	for {
+		_, _, err := conn.ReadMessage()
+		if err != nil {
+			gotErr = err
+			break
+		}
+	}
+	require.Error(t, gotErr)
+	var closeErr *websocket.CloseError
+	if assert.ErrorAs(t, gotErr, &closeErr) {
+		assert.Equal(t, websocket.CloseTryAgainLater, closeErr.Code)
+		assert.Equal(t, "reply queue full", closeErr.Text)
+	}
+}
+
+/*
+Scenario: SignalR channel context resolves captured hub path parameters
+Given a parameterized per-account hub path
+When a dynamic reply condition references {$channel.accountId}
+Then only the matching account connection selects the dynamic reply
+
+Related spec scenarios: RS.MAPI.74, RS.SHR.34
+*/
+func TestSignalRDynamicReply_ChannelPathParams(t *testing.T) {
+	t.Parallel()
+
+	srv := newAccountHubServer(t)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+	registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/orders","conditions":{"{$channel.accountId}":"qa-A","{$message.payload.kind}":"acct"},"response":{"code":200,"body":{"account":"qa-A"}}}`)
+
+	dial := func(account string) *websocket.Conn {
+		conn := dialSignalRHub(t, ts.URL, "/frontoffice/ws/account/"+account)
+		return conn
+	}
+	connA := dial("qa-A")
+	require.NoError(t, connA.WriteMessage(websocket.TextMessage, signalRStreamFrame("sA", "orders", map[string]any{"kind": "acct"})))
+	snapA := readSignalRFrame(t, connA)
+	rawA, _ := json.Marshal(snapA.Item)
+	assert.JSONEq(t, `{"account":"qa-A"}`, string(rawA))
+
+	connB := dial("qa-B")
+	require.NoError(t, connB.WriteMessage(websocket.TextMessage, signalRStreamFrame("sB", "orders", map[string]any{"kind": "acct"})))
+	snapB := readSignalRFrame(t, connB)
+	rawB, _ := json.Marshal(snapB.Item)
+	assert.JSONEq(t, `{"symbol":"ETH"}`, string(rawB), "non-matching account falls back to static snapshot")
+}
+
+/*
+Scenario: SignalR disconnect during a delayed reply does not rewrite history
+Given a dynamic SignalR reply with a delay
+When the connection closes before the write and the delay elapses
+Then the single inbound history record remains unchanged and not duplicated
+
+Related spec scenarios: RS.MAPI.79, RS.ASP.22
+*/
+func TestSignalRDynamicReply_DisconnectHistorySingle(t *testing.T) {
+	t.Parallel()
+
+	srv := newSignalRReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+	registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","conditions":{"{$message.payload.kind}":"hist"},"delay":150,"response":{"code":200,"body":{"dynamic":"hist"}}}`)
+
+	conn := dialSignalRHub(t, ts.URL, "/hub")
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, signalRInvocationFrame("i1", "getStatus", map[string]any{"kind": "hist"})))
+	require.Eventually(t, func() bool { return len(srv.historyStore.GetAll()) == 1 }, time.Second, 5*time.Millisecond)
+	before := srv.historyStore.GetAll()[0]
+	require.NoError(t, conn.Close())
+	time.Sleep(200 * time.Millisecond)
+	after := srv.historyStore.GetAll()
+	require.Len(t, after, 1, "disconnect must not duplicate history")
+	assert.Equal(t, before.Response.StatusCode, after[0].Response.StatusCode)
+	assert.Equal(t, before.Response.Body, after[0].Response.Body, "history must not be rewritten after disconnect")
 }

@@ -132,7 +132,7 @@ func (r *exampleRegistry) isOnceUsed(id string) bool {
 
 // consumeOnce atomically checks and marks an example as used, returning true
 // only for the single goroutine that won the check-and-mark. It is the atomic
-// one-shot primitive used by static reply selection (RS.MAPI.60, RS.ATM.21).
+// one-shot primitive used by static reply selection (RS.MAPI.80, RS.ATM.27).
 func (r *exampleRegistry) consumeOnce(id string) bool {
 	r.dyMu.Lock()
 	defer r.dyMu.Unlock()
@@ -186,7 +186,7 @@ func (r *exampleRegistry) selectDynamic(key string, eval runtime.Evaluator) (*dy
 // selectUnconditionedDynamic selects only dynamic examples with no conditions;
 // WS receive connect snapshots use it so conditioned reply examples do not
 // override the snapshot while unconditional examples retain the legacy
-// override (RS.MAPI.53, RS.ASP.19).
+// override (RS.MAPI.73, RS.ASP.19).
 func (r *exampleRegistry) selectUnconditionedDynamic(key string, eval runtime.Evaluator) (*dynamicExample, string) {
 	return r.selectDynamicFiltered(key, eval, true)
 }

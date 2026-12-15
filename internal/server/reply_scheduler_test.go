@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,7 +104,7 @@ Given mappings for HTTP, WS and SignalR with identical method and path
 When dynamic keys are computed
 Then each protocol/channel mapping gets a distinct key while shapes stay stable
 
-Related spec scenarios: RS.MAPI.49, RS.SHR.34
+Related spec scenarios: RS.MAPI.69, RS.SHR.34
 */
 func TestDynamicExampleKey_ProtocolIsolation(t *testing.T) {
 	t.Parallel()
@@ -125,7 +126,7 @@ Given an expired once dynamic example in the registry
 When the sweep runs
 Then the example and its once marker are removed
 
-Related spec scenarios: RS.MAPI.48
+Related spec scenarios: RS.MAPI.68
 */
 func TestRegistry_SweepRemovesExpiredOnceMarker(t *testing.T) {
 	t.Parallel()
@@ -139,4 +140,33 @@ func TestRegistry_SweepRemovesExpiredOnceMarker(t *testing.T) {
 	defer r.dyMu.RUnlock()
 	assert.Empty(t, r.dynamicExamples["ws GET /x"])
 	assert.False(t, r.onceExamples[ex.onceID])
+}
+
+/*
+Scenario: Expired dynamic examples are ineligible and registry mutations are race-free
+Given an expired dynamic example and concurrent add/select/delete/sweep calls
+When selection and mutation run concurrently
+Then expired examples are not selected and no data race occurs
+
+Related spec scenarios: RS.MAPI.68, RS.MAPI.80
+*/
+func TestRegistry_ExpiredIneligibleAndConcurrentMutations(t *testing.T) {
+	t.Parallel()
+
+	r := newExampleRegistry(false)
+	key := "ws GET /x"
+	eval := runtime.NewEvaluator()
+	r.addDynamic(key, dynamicExample{onceID: "dynex-expired", once: true, ttl: 1, addedAt: time.Now().Add(-2 * time.Second)})
+	got, _ := r.selectDynamic(key, eval)
+	assert.Nil(t, got, "expired example must not be selectable")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(4)
+		go func() { defer wg.Done(); r.addDynamic(key, dynamicExample{onceID: "dyn", addedAt: time.Now()}) }()
+		go func() { defer wg.Done(); _, _ = r.selectDynamic(key, eval) }()
+		go func() { defer wg.Done(); _ = r.removeDynamic("dyn") }()
+		go func() { defer wg.Done(); r.sweepExpired() }()
+	}
+	wg.Wait()
 }

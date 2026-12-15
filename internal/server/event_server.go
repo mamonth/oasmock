@@ -216,12 +216,11 @@ func (b *eventBus) classifyMessageExample(channelID, msgName, address, prefix st
 		})
 	case extensions.TriggerReply:
 		// Reply examples are served by the channel's normal reply path;
-		// nothing to register here. A match that still references
-		// {$connection.*} can never evaluate (no connection context in the
-		// reply path), so point it out in verbose mode instead of failing
-		// silently.
+		// nothing to register here. {$connection.*} resolves on WS/SignalR
+		// reply paths (HTTP targets reject it at registration), so only emit
+		// a protocol-neutral note in verbose mode.
 		if b.verbose && extensions.MatchReferencesConnection(trig.Match) {
-			slog.Warn("reply example references {$connection.*} which never matches without an event context; remove the connection condition or make the example event-driven",
+			slog.Warn("reply example references {$connection.*}; connection context resolves only on WS/SignalR reply paths",
 				"channel", channelID, "example", ex.Name)
 		}
 	}

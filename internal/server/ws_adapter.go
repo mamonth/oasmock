@@ -165,12 +165,14 @@ func (w *wsWriter) writeFrameLocked(messageType int, data []byte) {
 // then writes the frame under the same lock. This makes a state change atomic
 // with the frame that announces it: a concurrent push that observes the state
 // change cannot write its own frame ahead of the announcement.
-func (w *wsWriter) writeFrameAfter(update func(), messageType int, data []byte) {
+func (w *wsWriter) writeFrameAfter(update func() bool, messageType int, data []byte) {
 	if w != nil {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 	}
-	update()
+	if update != nil && !update() {
+		return
+	}
 	w.writeFrameLocked(messageType, data)
 }
 
@@ -437,7 +439,13 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				ConnectionPath:    connPath,
 			})
 			if herr == nil && res.Produced {
-				wr.write(res.Payload)
+				if res.DelayMs > 0 {
+					if !scheduler.submit(res.DelayMs, func() { wr.write(res.Payload) }) {
+						return
+					}
+				} else {
+					wr.write(res.Payload)
+				}
 			}
 		}
 

@@ -129,7 +129,7 @@ func (e *exampleEngine) generateResponse(example *openapi3.Example, dynExample *
 		return nil, nil, "", fmt.Errorf("failed to marshal response body: %w", err)
 	}
 	// Render header templates into a fresh map per match; the stored example
-	// must never be mutated or leaked across requests (RS.MAPI.61).
+	// must never be mutated or leaked across requests (RS.MAPI.81).
 	headers = make(map[string]string, len(dynExample.response.headers))
 	for k, v := range dynExample.response.headers {
 		resolved, err := e.evaluateExpressionInString(v, eval)

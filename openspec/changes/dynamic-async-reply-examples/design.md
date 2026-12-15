@@ -21,7 +21,7 @@ See `proposal.md` — Why. Current state that shapes the approach:
 - Make `once` consumption atomic and global across connections for both dynamic and static spec replies.
 - Keep `response.code` required in `AddExampleRequest`; validate its HTTP range for AsyncAPI targets; no generated-schema field removal.
 - Preserve WebSocket/SignalR keepalive/read-loop responsiveness and deterministic reply ordering under delayed replies.
-- Make reply-path contexts actually usable: HTTP request query/cookies/headers/path/body, channel parameters, WS/SignalR connection metadata, and full-expression condition values.
+- Make reply-path contexts actually usable: HTTP request query/cookies/headers/path/body, channel parameters, WS/SignalR connection metadata, and condition string templates (embedded `{$...}` interpolation with exact string comparison).
 - Keep request history request-oriented: record when the inbound request is processed, without waiting for or being rewritten by delayed/cancelled transport writes.
 
 **Non-Goals:**
@@ -47,12 +47,15 @@ Replace `rejectNonEventAsyncConditions` with a classifier over the request's `co
 | `{$event.*}` (optionally `{$connection.*}`) | emission: event broker |
 | reply context only (`{$request.*}`/`{$message.*}`/`{$channel.*}`), optionally combined with `{$connection.*}` | reply: dynamic registry |
 | no conditions, `interval == 0` | reply: unconditional dynamic registry (legacy receive snapshot override retained) |
-| `{$connection.*}` only or literal-only | 400 (RS.MAPI.35) |
+| `{$connection.*}` only or literal-only (no closed template context reference) | 400 (RS.MAPI.35) |
 | any condition referencing `{$connection.*}` on an HTTP target | 400 (HTTP has no persistent connection) |
 | `response.code` outside 100..599 on an AsyncAPI target | 400 |
 | `delay`/`x-mock-delay` outside supported range or non-integral | 400 / load error |
+| `{$event.name}` identity value containing any `{$...}` template (whole or embedded) | 400 / load error |
 
-- Conditions are classified from their expression keys/values, not from unrelated literal text. A reply example mixed with `{$connection.*}` is valid on WS/SignalR, but HTTP rejects it before registration.
+- All condition operand forms are valid operands: literal strings, embedded-template strings, whole-string expressions, non-string JSON scalars, and JSON-schema objects. Operand shape never causes a rejection by itself; only trigger/plane rules above do (e.g. a literal-only map has no trigger for an async runtime example).
+- Conditions are classified from actual closed `{$...}` template tokens in their keys/values, parsed with the same template grammar used for evaluation — not from unrelated or malformed literal text. A reply example mixed with a real `{$connection.*}` template is valid on WS/SignalR, but HTTP rejects it before registration.
+- The `{$event.name}` identity is a special case because it indexes the event subscription before any event fires. Its value MUST be a template-free, non-empty literal string. Any template (whole-string like `{$state.envName}` or embedded like `order-{$state.tenant}`) is rejected at load and registration; it is never subscribed under the literal template text and never silently downgraded to a wildcard. Event conditions without a `{$event.name}` pin retain wildcard identity and may use embedded templates evaluated at delivery time.
 - `needsRuntimeRegistration` becomes `isEmissionExample` (event/interval only). Reply examples always use `registerDynamicExample`, not `runtimeExamples`, so `DELETE /_mock/examples/{id}` continues to find them in `exampleRegistry`.
 - Literal-only/connection-only examples remain rejected by management validation. Static spec examples retain the existing load-time classifier (`extensions.ClassifyTrigger`) semantics; the change documents any differing validation scope rather than silently registering dead management examples.
 - Reply conditions on `send` and `receive` channels both work for inbound messages/requests. `mapping.Action` does not reject inbound reply matching.
@@ -63,11 +66,11 @@ Alternative rejected: sending reply examples through `runtimeExamples`/`eventDri
 
 The shared render path must know its purpose; an inbound frame/request is not the same thing as a connect-time snapshot.
 
-- **Inbound reply path:** `ws_adapter` read-loop frames, `http_adapter` requests, and SignalR inbound `Invocation`/`StreamInvocation` requests evaluate reply examples (conditioned dynamic first, then static spec examples, then unconditional dynamic according to precedence). This is true for both `action: send` and `action: receive`.
+- **Inbound reply path:** `ws_adapter` read-loop frames, `http_adapter` requests, and SignalR inbound `Invocation`/`StreamInvocation` requests evaluate reply examples (all dynamic reply examples in registration order first — conditioned or unconditional — then static spec examples in definition order, per D4). This is true for both `action: send` and `action: receive`.
 - **WS receive connect snapshot:** a `receive` channel's initial message on WebSocket connect is emission, not an inbound message. Conditioned dynamic reply examples MUST NOT select for this snapshot; static examples and unconditional dynamic examples retain existing behavior (unconditional dynamic examples continue to override the initial receive snapshot). Implement a render-intent flag/entry point instead of inferring intent from an empty payload.
 - **HTTP receive polling:** each HTTP request to the route is an inbound request and uses the normal reply path.
 - **SignalR:** inbound `Invocation` and initial `StreamInvocation` snapshot are reply path (D7); subsequent stream pushes are emission and never consult the reply registry.
-- **Condition values:** a condition value that is a full runtime-expression string (e.g. `"type": "{$message.payload.type}"`) is evaluated before comparison for every context, including reply context. Evaluation failures fail closed and log in verbose mode; non-matching/error conditions do not consume a one-shot example. This replaces the literal reply-value rule in `RS.EXT.30`.
+- **Condition keys and values:** condition keys and string condition values are string templates for every context, including reply context. Every closed `{$...}` token is evaluated and interpolated into surrounding literal text (multiple tokens allowed; unmatched/unclosed `{$` remains literal). Rendered string operands compare with exact string equality; string-vs-number keeps existing numeric coercion; non-string values and JSON-schema condition objects keep existing JSON/schema behavior (whole-string expression keys retain their JSON type for schema validation, embedded-template keys render a string). Context classification parses the same closed template tokens, so malformed/literal text is not a false context reference. Evaluation failures/missing sources fail closed and log in verbose mode; non-matching/error conditions do not consume a one-shot example. This replaces the literal reply-value and full-expression-only rules in `RS.EXT.30`.
 - **Contexts:** `{$request.*}`, `{$message.payload.*}`, `{$message.headers.*}` only where the transport supplies message headers, `{$channel.*}`, `{$state.*}`, `{$env.*}`, and `{$connection.*}` on WS/SignalR.
   - HTTP async requests carry query parameters, cookies, headers, path parameters, and parsed body into the request source; HTTP headers are also available as message headers as today.
   - Raw WS frames carry payload and channel/path parameters; no per-frame headers are invented. Upgrade metadata is available through `{$connection.*}` (id, channel, query, upgrade headers, path).
@@ -130,7 +133,7 @@ Alternative rejected: sleeping inside the WS read loop; it blocks inbound proces
 
 - AsyncAPI `http` dynamic reply: `response.code` (validated 100..599 for AsyncAPI targets) → HTTP status; `response.headers` → HTTP headers rendered at match time into a fresh map; user-supplied `Content-Type` (case-insensitive match) wins over the adapter default `application/json`; `response.body` → rendered body. If no user `Content-Type` is present, set `application/json`.
 - AsyncAPI `ws` and SignalR dynamic reply: `response.body` → frame payload / `Completion.result` / initial `StreamItem.item`; `response.code` and `response.headers` are accepted/validated but ignored. Error replies are application payloads (`{id, status, error}`).
-- Static spec replies keep existing behavior: no HTTP status/header contract is invented beyond the payload; spec examples are payload/headers already defined by the AsyncAPI message example.
+- Static spec replies keep their existing payload/status contract (no new HTTP status field); headers declared by the AsyncAPI message example (`headers`/`x-mock-headers`) are rendered at match time and applied to HTTP responses, while WS/SignalR ignore them.
 - `response.code` stays required in the async branch of `AddExampleRequest`; clients/SDK supply `code: 200` for WS/SignalR replies. Validation is performed in the handler for AsyncAPI targets without changing the request schema shape (descriptions in `api/openapi.yaml` document the 100..599 range; `response.code` is never made optional).
 
 ### D7. SignalR dynamic replies in scope
@@ -169,7 +172,7 @@ Dynamic replies cover inbound SignalR **request** responses, not subsequent stre
 
 ### D11. Condition value resolution and contexts
 
-- Full-expression condition values are pre-evaluated for all condition contexts (not only event/connection keys). This is a behavioral change from `RS.EXT.30`; update the extensions spec delta and tests.
+- Condition keys and string condition values are string templates evaluated for all condition contexts (not only event/connection keys): closed `{$...}` tokens are interpolated into literal text, rendered string operands compare with exact string equality, string-vs-number keeps existing numeric coercion, and JSON-schema condition objects keep typed key validation (embedded-template keys render a string). Unmatched/unclosed `{$` stays literal and classification inspects only closed template tokens. Missing sources/evaluation errors fail closed with verbose warning and no once consumption. This is a behavioral change from `RS.EXT.30`; update the extensions spec delta and tests.
 - Reply matching on HTTP supports `{$request.query.*}`, `{$request.header.*}`, `{$request.cookie.*}`, `{$request.path.*}`, `{$request.body.*}`, `{$message.payload.*}`, `{$message.headers.*}`, `{$channel.*}`, `{$state.*}`, `{$env.*}`; `{$connection.*}` is rejected at registration with 400.
 - Raw WS supports payload/message/channel/state/env/request path/body and connection metadata; it does not expose per-frame message headers. SignalR supports invocation arguments as message payload plus connection/channel/state/env/request contexts where available.
 - `{$connection.*}` in reply conditions is supported on WS/SignalR only; HTTP validation returns 400 with a clear error and registers nothing.
@@ -183,7 +186,8 @@ Dynamic replies cover inbound SignalR **request** responses, not subsequent stre
   - Dynamic HTTP async replies now set HTTP status/headers from `response.code`/`response.headers` instead of always 200/ignoring headers; user `Content-Type` overrides the default; invalid status ranges are rejected at registration.
   - Dynamic replies now take precedence over static spec replies for conditional reply contexts, consistent with existing unconditional dynamic replies. A dynamic example that matches broadly can mask all static examples.
   - One-shot consumption becomes atomic and global for dynamic and static replies; concurrent requests can no longer both use the same once example. Tests relying on the race are not valid.
-  - Reply-path full-expression condition values are now interpreted instead of literal; update fixtures/tests that relied on literal comparison (`RS.EXT.30`).
+  - Condition keys/string values are now string templates: embedded templates are interpolated, and string-vs-string comparison is exact (so numeric-looking strings like `"042"` and `"42"` no longer match). String-vs-number keeps existing numeric coercion; JSON-schema object conditions keep typed key validation. Update fixtures/tests that relied on the old behavior (`RS.EXT.30`).
+  - Templated `{$event.name}` identity values (whole or embedded) are now rejected at load/registration; event conditions without an identity pin still use wildcard subscriptions and may use embedded templates at delivery time.
 - **No wire-schema breaking removal:** `response.code` stays required; no fields are removed or renamed; `AddExampleRequest` oneOf branches stay.
 - **WS/SignalR delayed queue memory/lifecycle:** pending writes are bounded by per-connection cap (1024) and max delay (24h); overflow closes the connection with code 1013 and cancels timers; shutdown cancels all pending timers. Queued delayed writes still need to be covered by race tests.
 - **FIFO vs per-message latency:** FIFO for ordered replies means one delayed reply holds subsequent replies (including zero-delay/ack/error) on the same connection. Mitigation: documented default; explicit out-of-order flag is out of scope.
@@ -192,6 +196,8 @@ Dynamic replies cover inbound SignalR **request** responses, not subsequent stre
 - **Global `once` and parallel connections:** the first matching connection across all connections consumes the example; tests must not assume per-connection isolation for once. Channel isolation still applies by protocol/channel key.
 - **Parameterized channel key sharing:** dynamic examples are keyed by route pattern + protocol, so `/users/{id}` examples are shared across concrete ids unless `{$channel.*}` conditions narrow them. Call this out in SDK/docs.
 - **Raw WS headers:** `{$message.headers.*}` fails closed on raw WS frames; upgrade headers are `{$connection.header.*}` only on event/connection/reply contexts where connection exists.
+- **Template escaping/grammar:** only closed `{$...}` tokens are interpolated; unmatched/unclosed `{$` remains literal. Escaping a literal closed template is out of scope, so users cannot currently express literal text containing a valid-looking `{$...}` token; this is documented as a limitation.
+- **Template grammar consistency:** condition classification, connection partitioning, and condition evaluation share one template parser (`internal/runtime/template.go`) so malformed or literal text cannot cause false classification or wrong delivery phase.
 - **HTTP `{$connection.*}`:** rejected at registration (400); there is no synthetic HTTP connection. `{$request.query.*}`/cookies/headers must be forwarded by the HTTP adapter for the example to work.
 - **SignalR complexity:** delayed initial `StreamItem` must not race stream registration; dynamic reply covers only inbound Invocation/initial snapshot, not later pushes. `Invocation` maps operation target to channel key.
 - **HTTP cancellation race:** a client cancel during delay must prevent a write; if the write already started, cancellation is best-effort at the adapter boundary. History is not updated either way.
@@ -202,11 +208,11 @@ Dynamic replies cover inbound SignalR **request** responses, not subsequent stre
 
 ## Migration Plan
 
-- Deploy with the new classifier, render intent, connection context forwarding, full-expression condition values, response validation, and transport result type; existing valid unconditional dynamic async replies keep working.
+- Deploy with the new classifier, render intent, connection context forwarding, condition string templates (embedded interpolation, exact string comparison, typed JSON-schema keys) with templated event-identity rejection, response validation, and transport result type; existing valid unconditional dynamic async replies keep working.
 - Existing conditional async examples that previously failed validation now register; clients can opt in. Existing delayed reply fixtures may need their delay removed if immediate reply was intended.
 - Update static spec `x-mock-once` consumption to the atomic primitive; concurrent tests must expect one winner.
 - Rollback: revert the change; no persistent state or wire-format migration is required. Dynamic examples are in-memory and reset on restart.
-- Update `api/openapi.yaml` descriptions/validation semantics, `docs/extensions.md`, `docs/architecture.md`, `README.md`, and `CHANGELOG.md` in the same change; mention the behavioral shifts above explicitly (including reply condition value evaluation, HTTP status/header behavior, SignalR scope, history timing, and reply queue limits).
+- Update `api/openapi.yaml` descriptions/validation semantics, `docs/extensions.md`, `docs/architecture.md`, `README.md`, and `CHANGELOG.md` in the same change; mention the behavioral shifts above explicitly (including condition string templates/exact string comparison, templated event-identity rejection, HTTP status/header behavior, SignalR scope, history timing, and reply queue limits).
 
 ## Open Questions
 

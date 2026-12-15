@@ -33,10 +33,10 @@ type Trigger struct {
 // ClassifyTrigger classifies a message example from its x-mock-match timing
 // extensions (design D3). It rejects mixed match contexts ({$event.*} with
 // {$request.*}/{$message.*}/{$channel.*}, RS.EXT.20), dual triggers (interval
-// alongside any x-mock-match, RS.EXT.28), non-literal event identities
-// (a {$event.name} condition whose value is itself an expression, since the
-// produced subscription key could never match a fired identity) and
-// declared-but-invalid timing values (a non-positive or fractional
+// alongside any x-mock-match, RS.EXT.28), templated event identities
+// (a {$event.name} condition value containing any {$...} template, whole or
+// embedded, since the produced subscription key could never match a fired
+// identity — RS.EXT.33) and declared-but-invalid timing values (a non-positive or fractional
 // x-mock-interval or a negative/fractional x-mock-delay, RS.EXT.22-23) instead
 // of silently reclassifying the example.
 //
@@ -81,8 +81,8 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 	if hasMatch && MatchReferencesEvent(match) {
 		trig.Kind = TriggerEvent
 		if identity, ok := EventIdentity(match); ok {
-			if isFullExpression(identity) {
-				return trig, fmt.Errorf("{$event.name} identity must be a literal string, not a runtime expression (got %q)", identity)
+			if hasTemplate(identity) {
+				return trig, fmt.Errorf("{$event.name} identity must be a template-free literal string, not contain a runtime template (got %q)", identity)
 			}
 			trig.Identity = identity
 		}

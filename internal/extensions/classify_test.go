@@ -151,27 +151,56 @@ func TestClassifyTrigger_PeriodicWithMatchRejected(t *testing.T) {
 }
 
 /*
-Scenario: Rejecting a non-literal event identity condition value
-Given a message example whose {$event.name} condition value is itself a runtime
-expression
+Scenario: Rejecting templated event identity condition values
+Given a message example whose {$event.name} condition value is a full
+expression or an embedded template
 When ClassifyTrigger is called
 Then it returns a clear load error instead of registering a subscription keyed
-by the literal expression string (which could never match a fired identity)
+by the literal template string (which could never match a fired identity)
 
-Related spec scenarios: RS.EXT.33
+Related spec scenarios: RS.EXT.33, RS.EXT.44
 */
 func TestClassifyTrigger_NonLiteralIdentityRejected(t *testing.T) {
 	t.Parallel()
 
+	for _, identity := range []string{
+		"{$state.envName}",
+		"order-{$state.tenant}",
+	} {
+		ev := NewExampleValue(map[string]any{}, nil, map[string]any{
+			"x-mock-match": map[string]any{
+				"{$event.name}": identity,
+			},
+		})
+
+		_, err := ClassifyTrigger(ev)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "identity")
+	}
+}
+
+/*
+Scenario: Embedded templates in non-identity event conditions keep wildcard
+Given an event-driven match with an embedded template but no {$event.name}
+condition
+When ClassifyTrigger is called
+Then the example is event-driven with a wildcard identity
+
+Related spec scenarios: RS.EXT.34, RS.EXT.41
+*/
+func TestClassifyTrigger_EmbeddedEventConditionWildcard(t *testing.T) {
+	t.Parallel()
+
 	ev := NewExampleValue(map[string]any{}, nil, map[string]any{
 		"x-mock-match": map[string]any{
-			"{$event.name}": "{$state.envName}",
+			"{$event.kind}": "order-{$state.kind}",
 		},
 	})
 
-	_, err := ClassifyTrigger(ev)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "identity")
+	trig, err := ClassifyTrigger(ev)
+	require.NoError(t, err)
+	assert.Equal(t, TriggerEvent, trig.Kind)
+	assert.Equal(t, "", trig.Identity)
 }
 
 /*
