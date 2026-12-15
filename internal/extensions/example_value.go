@@ -77,8 +77,11 @@ func (m mapExampleValue) Get(key string) (any, bool) {
 func (m mapExampleValue) Payload() any { return m.payload }
 
 func (m mapExampleValue) Headers() map[string]any {
-	if m.hdrs != nil {
+	if len(m.hdrs) > 0 {
 		return m.hdrs
+	}
+	if m.ext == nil {
+		return nil
 	}
 	h, _ := m.ext["x-mock-headers"].(map[string]any)
 	return h

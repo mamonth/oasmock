@@ -71,6 +71,18 @@ func routeKey(method, pattern string) string {
 	return method + " " + pattern
 }
 
+// dynamicExampleKey is the registry key for a dynamic example: protocol plus
+// method and full channel/route pattern. Including the protocol keeps raw
+// HTTP/WS routes and SignalR hub channel mappings isolated even when their
+// paths look alike (RS.MAPI.49, RS.SHR.34).
+func dynamicExampleKey(mapping *RouteMapping) string {
+	key := routeKey(mapping.Method, mapping.ChiPattern)
+	if mapping.Protocol == "" {
+		return key
+	}
+	return mapping.Protocol + " " + key
+}
+
 // WriteHeader captures the status code before writing.
 func (r *responseRecorder) WriteHeader(statusCode int) {
 	r.statusCode = statusCode

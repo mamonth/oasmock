@@ -263,6 +263,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.eventDriver != nil {
 		s.eventDriver.shutdown()
 	}
+	if a, ok := s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter); ok && a != nil {
+		a.shutdown()
+	}
+	if s.hubMgr != nil {
+		s.hubMgr.shutdown()
+	}
 	s.httpMu.Lock()
 	hs, ts := s.httpServer, s.tlsServer
 	s.httpMu.Unlock()

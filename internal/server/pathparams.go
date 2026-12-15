@@ -41,3 +41,20 @@ func resolvePathPattern(pattern string, params map[string]string) string {
 	}
 	return resolved
 }
+
+// extractPatternParams resolves {name} placeholders in a path pattern against
+// a concrete path, returning the captured parameter values.
+func extractPatternParams(pattern, path string) map[string]string {
+	params := make(map[string]string)
+	patSegs := strings.Split(strings.Trim(pattern, "/"), "/")
+	pathSegs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(patSegs) != len(pathSegs) {
+		return params
+	}
+	for i, seg := range patSegs {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && len(seg) > 2 {
+			params[seg[1:len(seg)-1]] = pathSegs[i]
+		}
+	}
+	return params
+}

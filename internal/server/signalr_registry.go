@@ -9,8 +9,27 @@ import (
 // streamDelivery is one snapshotted write to perform after the registry lock
 // is released, so network I/O never blocks other hub operations.
 type streamDelivery struct {
-	writer *wsWriter
-	env    signalREnvelope
+	writer    *wsWriter
+	scheduler *replyScheduler
+	stream    *signalRStream
+	env       signalREnvelope
+}
+
+// deliver queues the delivery on the connection's ordered scheduler when
+// available so stream pushes cannot overtake a pending delayed snapshot.
+func (d streamDelivery) deliver() {
+	encoded := encodeSignalRMessage(d.env)
+	write := func() {
+		if d.stream != nil && d.stream.canceled.Load() {
+			return
+		}
+		d.writer.write(encoded)
+	}
+	if d.scheduler != nil {
+		d.scheduler.submit(0, write)
+		return
+	}
+	write()
 }
 
 // signalRConnRegistry owns the connection, token and open-stream state of a
@@ -126,7 +145,7 @@ func (r *signalRConnRegistry) streamEntriesForChannel(channelID string) []signal
 	var out []signalRStreamEntry
 	for _, sc := range r.conns {
 		for invocationID, st := range sc.streams {
-			if st.channelID != channelID {
+			if st.channelID != channelID || st.pending.Load() {
 				continue
 			}
 			out = append(out, signalRStreamEntry{
@@ -152,7 +171,7 @@ func (r *signalRConnRegistry) openStreamsForChannel(channelID string) []map[stri
 	var out []map[string]string
 	for _, sc := range r.conns {
 		for invocationID, st := range sc.streams {
-			if st.channelID == channelID {
+			if st.channelID == channelID && !st.pending.Load() {
 				out = append(out, map[string]string{
 					"connectionId": sc.id,
 					"invocationId": invocationID,
@@ -179,7 +198,7 @@ func (r *signalRConnRegistry) pushToStreams(channelID string, payload []byte, ta
 	deliveries := r.buildStreamDeliveries(channelID, payload, target, nil)
 	r.mu.Unlock()
 	for _, d := range deliveries {
-		d.writer.write(encodeSignalRMessage(d.env))
+		d.deliver()
 	}
 }
 
@@ -195,7 +214,7 @@ func (r *signalRConnRegistry) pushToConnection(connectionID, channelID string, p
 	}
 	r.mu.Unlock()
 	for _, d := range deliveries {
-		d.writer.write(encodeSignalRMessage(d.env))
+		d.deliver()
 	}
 }
 
@@ -208,7 +227,7 @@ func (r *signalRConnRegistry) buildStreamDeliveries(channelID string, payload []
 	var out []streamDelivery
 	emitInvocation := func(sc *signalRConnection) {
 		r.idSeq++
-		out = append(out, streamDelivery{writer: sc.writer, env: signalREnvelope{
+		out = append(out, streamDelivery{writer: sc.writer, scheduler: sc.scheduler, env: signalREnvelope{
 			Type:         signalRTypeInvocation,
 			InvocationID: "srv-" + target + "-" + strconv.Itoa(r.idSeq),
 			Target:       target,
@@ -222,7 +241,7 @@ func (r *signalRConnRegistry) buildStreamDeliveries(channelID string, payload []
 				continue
 			}
 			matched = true
-			out = append(out, streamDelivery{writer: sc.writer, env: signalREnvelope{
+			out = append(out, streamDelivery{writer: sc.writer, scheduler: sc.scheduler, stream: st, env: signalREnvelope{
 				Type:         signalRTypeStreamItem,
 				InvocationID: invocationID,
 				Item:         json.RawMessage(payload),

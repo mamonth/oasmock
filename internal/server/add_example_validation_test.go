@@ -92,6 +92,41 @@ func TestAddExampleValidation_AsyncFieldsOnSyncedPath(t *testing.T) {
 }
 
 /*
+Scenario: Zero and negative async-only timing fields on a sync target are rejected
+Given an OpenAPI route and a POST body that includes interval or delay with
+zero or negative values
+When /_mock/examples is invoked
+Then the server responds with HTTP 400 and registers nothing
+
+Related spec scenarios: RS.MAPI.28, RS.MAPI.29
+*/
+func TestAddExampleValidation_SyncTimingPresenceRejected(t *testing.T) {
+	t.Parallel()
+
+	schemas := []loader.SchemaInfo{{Kind: loader.KindOpenAPI, Spec: mustOpenAPISpec(t, validateOpenAPISpec), Prefix: ""}}
+	srv, err := New(Config{HistorySize: DefaultHistorySize, EnableControlAPI: true}, schemas)
+	require.NoError(t, err)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	bodies := []string{
+		`{"path":"/validate","method":"POST","delay":0,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
+		`{"path":"/validate","method":"POST","delay":-1,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
+		`{"path":"/validate","method":"POST","interval":0,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
+		`{"path":"/validate","method":"POST","interval":-5,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
+	}
+	for _, body := range bodies {
+		resp := postExample(t, ts.URL, body)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "body=%s", body)
+		resp.Body.Close() //nolint:errcheck
+	}
+	assertNoRuntimeExampleRegistered(t, srv, "rejected sync timing fields must not register a runtime example")
+	srv.registry.dyMu.RLock()
+	defer srv.registry.dyMu.RUnlock()
+	assert.Empty(t, srv.registry.dynamicExamples)
+}
+
+/*
 Scenario: Dual triggers are rejected
 Given a POST with interval alongside an event-based match
 When /_mock/examples is invoked

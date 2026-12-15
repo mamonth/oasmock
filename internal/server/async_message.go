@@ -13,18 +13,20 @@ import (
 // asyncMessageHandler returns a MessageHandler that renders an AsyncAPI route's
 // message examples through the shared selection pipeline (design D5).
 func (s *Server) asyncMessageHandler(mapping *RouteMapping) MessageHandler {
-	return MessageHandlerFunc(func(ctx context.Context, in InboundMessage) ([]byte, error) {
-		count, body, err := s.renderAsyncMessage(mapping, in)
+	return MessageHandlerFunc(func(ctx context.Context, in InboundMessage) (ReplyResult, error) {
+		res, err := s.engine.renderAsyncReply(mapping, in)
 		if err != nil {
-			return nil, err
+			return ReplyResult{}, err
 		}
-		if count == 0 {
+		if !res.Produced {
 			// No message/reply produced (e.g. send with no reply): nil body.
 			s.recordAsyncExchange(in, mapping.Path, http.StatusOK, nil)
-			return nil, nil
+			return res, nil
 		}
-		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, body)
-		return body, nil
+		// History records the inbound exchange immediately, before any reply
+		// delay/transport write, using the recording-time snapshot (design D8).
+		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, res.Payload)
+		return res, nil
 	})
 }
 
@@ -70,12 +72,20 @@ func (v *MessageExampleView) Payload() any {
 	return v.spec.Payload
 }
 
-// Headers implements extensions.ExampleValue.
+// Headers implements extensions.ExampleValue: declared AsyncAPI example
+// headers win, otherwise the x-mock-headers extension is used.
 func (v *MessageExampleView) Headers() map[string]any {
 	if v == nil || v.spec == nil {
 		return nil
 	}
-	return v.spec.Headers
+	if len(v.spec.Headers) > 0 {
+		return v.spec.Headers
+	}
+	if v.spec.Extensions == nil {
+		return nil
+	}
+	h, _ := v.spec.Extensions["x-mock-headers"].(map[string]any)
+	return h
 }
 
 func idxName(msgName string, idx int) string {

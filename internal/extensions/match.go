@@ -83,41 +83,27 @@ func getCachedSchema(schema map[string]any) (*gojsonschema.Schema, error) {
 	return compiled, nil
 }
 
+// MaxReplyDelayMs is the upper bound (24 hours) for a reply delay in
+// milliseconds. It prevents time.Duration overflow and unbounded timer queues.
+const MaxReplyDelayMs = 86_400_000
+
 // EvaluateParamsMatch evaluates whether the given params match the conditions.
 // An evaluation failure (an expression source unavailable in the context, e.g.
 // {$event.*} on the reply path) fails closed; when verbose is true the failure
 // is logged at warning level (RS.EXT.29), otherwise at debug.
 //
-//nolint:gocyclo // per-condition grammar branches (pre-eval, eval, compare)
+//nolint:gocyclo // per-condition grammar branches (compare matrix)
 func EvaluateParamsMatch(pm ParamsMatch, eval runtime.Evaluator, verbose ...bool) (bool, error) {
 	keepVerbose := len(verbose) > 0 && verbose[0]
 	for expr, condition := range pm {
-		// Pre-evaluate the condition value when it is itself a runtime
-		// expression AND the key references the new event/connection contexts
-		// (design D6): a condition like
-		// '{$connection.id}': '{$event.connectionId}' compares resolved values.
-		// Reply-path conditions keep literal value semantics so sync matching
-		// is unchanged.
-		if str, ok := condition.(string); ok && isFullExpression(str) && referencesNewMatchContext(expr) {
-			resolved, err := eval.Evaluate(str)
-			if err != nil {
-				logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: condition expression evaluation failed", "expr", expr, "condition", str, "err", err)
-				return false, nil
-			}
-			condition = resolved
-		}
-
-		// Evaluate the runtime expression
-		value, err := eval.Evaluate(expr)
-		if err != nil {
-			// If expression cannot be evaluated, treat as mismatch
-			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: expression evaluation failed", "expr", expr, "err", err)
+		value, expected, ok := resolveConditionSides(expr, condition, eval, keepVerbose)
+		if !ok {
 			return false, nil
 		}
-		slog.Debug("EvaluateParamsMatch: expression evaluated", "expr", expr, "value", value, "condition", condition)
+		slog.Debug("EvaluateParamsMatch: condition resolved", "expr", expr, "value", value, "condition", expected)
 
 		// Check condition based on its type
-		switch cond := condition.(type) {
+		switch cond := expected.(type) {
 		case map[string]any:
 			// JSON schema condition
 			matched, err := matchesJSONSchema(value, cond)
@@ -127,14 +113,93 @@ func EvaluateParamsMatch(pm ParamsMatch, eval runtime.Evaluator, verbose ...bool
 			if !matched {
 				return false, nil
 			}
+		case string:
+			// Rendered string operands compare as exact strings (no numeric
+			// coercion; "042" does not equal "42").
+			actual, ok := value.(string)
+			if !ok || actual != cond {
+				return false, nil
+			}
 		default:
-			// Literal equality (JSON types)
+			// Non-string condition values keep existing JSON equality
+			// semantics (including numeric-string vs number coercion).
 			if !equalJSON(value, cond) {
 				return false, nil
 			}
 		}
 	}
 	return true, nil
+}
+
+// resolveConditionSides resolves the condition key (actual value) and value
+// (expected value) for one entry.
+//
+// JSON-schema condition objects validate the evaluated key retaining its JSON
+// type so schema conditions on structured values keep working. Scalar
+// conditions render the key and string value as templates: every closed
+// {$...} token is resolved and inserted as a string, with literal text
+// preserved. Missing sources and evaluation failures fail closed (RS.EXT.29).
+func resolveConditionSides(expr string, condition any, eval runtime.Evaluator, keepVerbose bool) (any, any, bool) {
+	if _, isSchema := condition.(map[string]any); isSchema {
+		value, ok := resolveSchemaKey(expr, eval, keepVerbose)
+		if !ok {
+			return nil, nil, false
+		}
+		return value, condition, true
+	}
+
+	value, ok := resolveStringTemplate(expr, eval, keepVerbose, "key")
+	if !ok {
+		return nil, nil, false
+	}
+	expected := condition
+	if str, ok := condition.(string); ok {
+		rendered, ok := resolveStringTemplate(str, eval, keepVerbose, "value")
+		if !ok {
+			return nil, nil, false
+		}
+		expected = rendered
+	}
+	return value, expected, true
+}
+
+// resolveSchemaKey resolves the key expression for a JSON-schema condition.
+// A whole-string expression keeps its evaluated JSON type; embedded templates
+// render a string.
+func resolveSchemaKey(expr string, eval runtime.Evaluator, keepVerbose bool) (any, bool) {
+	if isFullExpression(expr) {
+		resolved, err := eval.Evaluate(expr)
+		if err != nil || resolved == nil {
+			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: expression evaluation failed", "expr", expr, "value", resolved, "err", err)
+			return nil, false
+		}
+		return resolved, true
+	}
+	return resolveStringTemplate(expr, eval, keepVerbose, "key")
+}
+
+// resolveStringTemplate renders one condition string template. Every closed
+// {$...} token is evaluated and converted to a string; literal text is kept.
+func resolveStringTemplate(template string, eval runtime.Evaluator, keepVerbose bool, side string) (string, bool) {
+	var result strings.Builder
+	for _, part := range runtime.ParseTemplate(template) {
+		if !part.IsExpression() {
+			result.WriteString(part.Literal)
+			continue
+		}
+		resolved, err := eval.Evaluate(part.Expr)
+		if err != nil || resolved == nil {
+			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: condition template evaluation failed", "side", side, "expr", part.Expr, "err", err)
+			return "", false
+		}
+		text, err := runtime.FormatTemplateValue(resolved)
+		if err != nil {
+			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: condition template rendering failed", "side", side, "expr", part.Expr, "err", err)
+			return "", false
+		}
+		result.WriteString(text)
+	}
+	return result.String(), true
 }
 
 // logMatchEvalFailure reports a silent match-evaluation failure. Failures are
@@ -146,14 +211,6 @@ func logMatchEvalFailure(verbose bool, msg string, args ...any) {
 		return
 	}
 	slog.Debug(msg, args...)
-}
-
-// referencesNewMatchContext reports whether a condition key references the
-// event or connection context, the two contexts added by this change. Only
-// those conditions pre-resolve full-expression values (design D6); reply-path
-// conditions keep literal value semantics.
-func referencesNewMatchContext(expr string) bool {
-	return eventRefPattern.MatchString(expr) || connectionRefPattern.MatchString(expr)
 }
 
 // ReferencesEvent reports whether a condition key or value references the
@@ -174,22 +231,52 @@ func referencesConnection(expr string, condition any) bool {
 	return referencesContext(expr, condition, connectionRefPattern)
 }
 
-// referencesContext reports whether a condition key or its string value matches
-// any of the given context-reference patterns.
+// referencesContext reports whether a condition key or its string value
+// contains a closed {$...} template token matching any of the given patterns.
+// Only actual template tokens are inspected, matching evaluation grammar
+// (embedded templates count; malformed/unclosed "{$" text stays literal).
 func referencesContext(expr string, condition any, patterns ...*regexp.Regexp) bool {
-	s, _ := condition.(string)
-	for _, p := range patterns {
-		if p.MatchString(expr) || p.MatchString(s) {
-			return true
+	if templateReferencesContext(expr, patterns...) {
+		return true
+	}
+	if s, ok := condition.(string); ok {
+		return templateReferencesContext(s, patterns...)
+	}
+	return false
+}
+
+// templateReferencesContext reports whether any closed template token in s
+// matches one of the context patterns.
+func templateReferencesContext(s string, patterns ...*regexp.Regexp) bool {
+	for _, part := range runtime.ParseTemplate(s) {
+		if !part.IsExpression() {
+			continue
+		}
+		for _, p := range patterns {
+			if p.MatchString(part.Expr) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// isFullExpression reports whether a string is a single complete runtime
-// expression (e.g. "{$event.connectionId}").
+// isFullExpression reports whether a string is exactly one runtime-expression
+// token (e.g. "{$event.connectionId}") with no surrounding literal text.
 func isFullExpression(s string) bool {
-	return strings.HasPrefix(s, "{$") && strings.HasSuffix(s, "}") && strings.Count(s, "{$") == 1
+	parts := runtime.ParseTemplate(s)
+	return len(parts) == 1 && parts[0].IsExpression()
+}
+
+// hasTemplate reports whether s contains at least one closed {$...} template
+// token.
+func hasTemplate(s string) bool {
+	for _, part := range runtime.ParseTemplate(s) {
+		if part.IsExpression() {
+			return true
+		}
+	}
+	return false
 }
 
 // connectionRefPattern matches a {$connection.*} reference anywhere in a
@@ -208,6 +295,17 @@ var nonEventContextPattern = regexp.MustCompile(`\{\$(request|message|channel)\.
 func MatchReferencesEvent(match map[string]any) bool {
 	for expr, condition := range match {
 		if ReferencesEvent(expr, condition) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchReferencesReplyContext reports whether any condition in a match
+// references a reply context ({$request.*}/{$message.*}/{$channel.*}).
+func MatchReferencesReplyContext(match map[string]any) bool {
+	for expr, condition := range match {
+		if ReferencesNonEventContext(expr, condition) {
 			return true
 		}
 	}

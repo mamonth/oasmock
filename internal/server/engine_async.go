@@ -23,53 +23,144 @@ import (
 // renderAsyncMessage selects a message example from the route's AsyncAPI
 // message specs (or an injected dynamic example), evaluates runtime
 // expressions, applies x-mock-set-state, and returns the rendered payload
-// bytes. It returns the number of produced messages (0 when the route has no
-// reply message/examples).
+// bytes as (count, body). It is kept as a thin compatibility wrapper around
+// renderAsyncReply for tests and internal callers.
 func (e *exampleEngine) renderAsyncMessage(mapping *RouteMapping, in InboundMessage) (int, []byte, error) {
-	opID := "async:" + mapping.Protocol + ":" + mapping.Pattern
-
-	// Dynamic examples injected via the management API take priority (8.2).
-	evaluator := e.newAsyncEvaluator(mapping, in)
-	if dyn, _ := e.registry.selectDynamic(routeKey(mapping.Method, mapping.ChiPattern), evaluator); dyn != nil {
-		body, err := e.evaluateValue(dyn.response.body, evaluator)
-		if err != nil {
-			return 0, nil, err
-		}
-		jsonBody, merr := json.Marshal(body)
-		if merr != nil {
-			return 0, nil, merr
-		}
-		return 1, jsonBody, nil
+	res, err := e.renderAsyncReply(mapping, in)
+	if err != nil {
+		return 0, nil, err
 	}
+	if !res.Produced {
+		return 0, nil, nil
+	}
+	return 1, res.Payload, nil
+}
 
-	return e.RenderMessageSpecs(mapping.Messages, mapping.Prefix, opID, in)
+// RenderAsyncReply renders an inbound AsyncAPI reply through the shared reply
+// pipeline, honoring render intent (reply vs receive connect snapshot),
+// dynamic-before-static precedence, atomic one-shot consumption, match-time
+// render, delay and dynamic HTTP status/headers (design D2-D5).
+func (e *exampleEngine) RenderAsyncReply(mapping *RouteMapping, in InboundMessage) (ReplyResult, error) {
+	return e.renderAsyncReply(mapping, in)
+}
+
+func (e *exampleEngine) renderAsyncReply(mapping *RouteMapping, in InboundMessage) (ReplyResult, error) {
+	evaluator := e.newAsyncEvaluator(mapping, in)
+	key := dynamicExampleKey(mapping)
+
+	// Dynamic examples injected via the management API take priority. A WS
+	// receive connect snapshot skips conditioned reply examples while keeping
+	// the legacy unconditional override (design D2, RS.MAPI.73).
+	var dyn *dynamicExample
+	if in.Intent == RenderIntentReceiveSnapshot {
+		dyn, _ = e.registry.selectUnconditionedDynamic(key, evaluator)
+	} else {
+		dyn, _ = e.registry.selectDynamic(key, evaluator)
+	}
+	if dyn != nil {
+		return e.renderDynamicAsyncReply(dyn, evaluator)
+	}
+	opID := "async:" + mapping.Protocol + ":" + mapping.Pattern
+	return e.renderMessageSpecsResult(mapping.Messages, mapping.Prefix, opID, in)
+}
+
+// renderDynamicAsyncReply renders a selected dynamic async example at match
+// time, returning a fresh body/header map and its delay (design D3/D6).
+func (e *exampleEngine) renderDynamicAsyncReply(dyn *dynamicExample, evaluator runtime.Evaluator) (ReplyResult, error) {
+	body, err := e.evaluateValue(dyn.response.body, evaluator)
+	if err != nil {
+		return ReplyResult{}, err
+	}
+	jsonBody, err := json.Marshal(body)
+	if err != nil {
+		return ReplyResult{}, err
+	}
+	headers := e.renderHeadersFresh(dyn.response.headers, evaluator)
+	return ReplyResult{
+		Produced:   true,
+		Payload:    jsonBody,
+		StatusCode: dyn.response.code,
+		Headers:    headers,
+		DelayMs:    dyn.delay,
+	}, nil
+}
+
+// renderHeadersFresh renders header templates into a new map per match so the
+// stored example is never mutated or leaked between requests (RS.MAPI.81).
+func (e *exampleEngine) renderHeadersFresh(headers map[string]string, evaluator runtime.Evaluator) map[string]string {
+	if headers == nil {
+		return nil
+	}
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
+		resolved, err := e.evaluateExpressionInString(v, evaluator)
+		if err != nil {
+			out[k] = v
+			continue
+		}
+		out[k] = resolved
+	}
+	return out
+}
+
+// renderStaticExampleHeaders renders a static spec example's declared headers
+// at match time into a fresh map (RS.EXT.38, RS.ATM.14).
+func (e *exampleEngine) renderStaticExampleHeaders(example *MessageExampleView, evaluator runtime.Evaluator) map[string]string {
+	headersMap, ok := extensions.ValueHeaders(example)
+	if !ok || len(headersMap) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headersMap))
+	for k, val := range headersMap {
+		if str, ok := e.resolveHeaderValue(val, evaluator); ok {
+			out[k] = str
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // newAsyncEvaluator builds an evaluator for an async exchange with the
 // protocol-relevant data sources.
 func (e *exampleEngine) newAsyncEvaluator(mapping *RouteMapping, in InboundMessage) runtime.Evaluator {
+	return e.newAsyncEvaluatorForPrefix(mapping.Prefix, in)
+}
+
+func (e *exampleEngine) newAsyncEvaluatorForPrefix(prefix string, in InboundMessage) runtime.Evaluator {
 	eval := runtime.NewEvaluator()
 	eval.AddSource(runtime.SourceRequest, e.asyncRequestSource(in))
 	eval.AddSource(runtime.SourceMessage, &runtime.MessageSource{Payload: jsonPayload(in.Payload), Headers: in.Headers})
 	eval.AddSource(runtime.SourceChannel, &runtime.ChannelSource{Params: in.PathParams})
-	eval.AddSource(runtime.SourceState, e.NewStateSource(mapping.Prefix))
+	eval.AddSource(runtime.SourceState, e.NewStateSource(prefix))
 	eval.AddSource(runtime.SourceEnv, e.NewEnvSource())
+	if conn := inboundConnectionSource(in); conn != nil {
+		eval.AddSource(runtime.SourceConnection, conn)
+	}
 	return eval
 }
 
-// renderMessageSpecs renders the first selectable example across the given
-// message specs using the shared selection pipeline (design D5). The evaluator
-// exposes {$request.*}, {$message.*}, {$channel.*}, {$state.*} and {$env.*}.
-func (e *exampleEngine) RenderMessageSpecs(messages []*loader.MessageSpec, prefix, opID string, in InboundMessage) (int, []byte, error) {
-	evaluator := runtime.NewEvaluator()
-	evaluator.AddSource(runtime.SourceRequest, e.asyncRequestSource(in))
-	evaluator.AddSource(runtime.SourceMessage, &runtime.MessageSource{
-		Payload: jsonPayload(in.Payload),
-		Headers: in.Headers,
-	})
-	evaluator.AddSource(runtime.SourceChannel, &runtime.ChannelSource{Params: in.PathParams})
-	evaluator.AddSource(runtime.SourceState, e.NewStateSource(prefix))
-	evaluator.AddSource(runtime.SourceEnv, e.NewEnvSource())
+// inboundConnectionSource builds the reply-path connection source when the
+// transport has a persistent connection (WS/SignalR). HTTP exposes none
+// (design D2/D11).
+func inboundConnectionSource(in InboundMessage) *runtime.ConnectionSource {
+	if in.Protocol != asyncapi.ProtocolWS && in.Protocol != asyncapi.ProtocolSignalR {
+		return nil
+	}
+	return &runtime.ConnectionSource{
+		ID:      in.ConnectionID,
+		Channel: in.ConnectionChannel,
+		Query:   in.ConnectionQuery,
+		Headers: in.ConnectionHeaders,
+		Path:    in.ConnectionPath,
+	}
+}
+
+// renderMessageSpecsResult selects and renders the first static spec example,
+// returning its reply result including match-time delay (design D5).
+func (e *exampleEngine) renderMessageSpecsResult(messages []*loader.MessageSpec, prefix, opID string, in InboundMessage) (ReplyResult, error) {
+	evaluator := e.newAsyncEvaluatorForPrefix(prefix, in)
 
 	for _, msg := range messages {
 		example, _ := e.SelectAsyncExample(msg, evaluator, opID)
@@ -81,26 +172,55 @@ func (e *exampleEngine) RenderMessageSpecs(messages []*loader.MessageSpec, prefi
 		}
 		body, err := e.RenderAsyncPayload(example, evaluator)
 		if err != nil {
-			return 0, nil, err
+			return ReplyResult{}, err
 		}
-		return 1, body, nil
+		delay, _ := extensions.ValueDelay(example)
+		headers := e.renderStaticExampleHeaders(example, evaluator)
+		return ReplyResult{Produced: true, Payload: body, Headers: headers, DelayMs: delay}, nil
 	}
-	return 0, nil, nil
+	return ReplyResult{Produced: false}, nil
+}
+
+// renderMessageSpecs renders the first selectable example across the given
+// message specs using the shared selection pipeline (design D5). The evaluator
+// exposes {$request.*}, {$message.*}, {$channel.*}, {$state.*}, {$env.*} and
+// (for WS/SignalR) {$connection.*}.
+func (e *exampleEngine) RenderMessageSpecs(messages []*loader.MessageSpec, prefix, opID string, in InboundMessage) (int, []byte, error) {
+	res, err := e.renderMessageSpecsResult(messages, prefix, opID, in)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !res.Produced {
+		return 0, nil, nil
+	}
+	return 1, res.Payload, nil
 }
 
 // asyncRequestSource adapts an InboundMessage to a runtime data source.
 func (e *exampleEngine) asyncRequestSource(in InboundMessage) *runtime.RequestSource {
 	headers := make(map[string][]string, len(in.Headers))
 	for k, v := range in.Headers {
-		headers[k] = []string{v}
+		headers[strings.ToLower(k)] = []string{v}
 	}
 	return &runtime.RequestSource{
 		PathParams:  in.PathParams,
-		QueryParams: nil,
+		QueryParams: in.QueryParams,
 		Headers:     headers,
-		Body:        jsonPayload(in.Payload),
-		Cookies:     nil,
+		Body:        asyncRequestBody(in),
+		Cookies:     in.Cookies,
 	}
+}
+
+// asyncRequestBody parses an AsyncAPI inbound request body for the request
+// context: form-urlencoded bodies decode into named fields, other bodies use
+// the JSON parser with its raw-string fallback.
+func asyncRequestBody(in InboundMessage) any {
+	if isFormURLEncoded(in.Headers["content-type"]) {
+		if values := parseFormValues(in.Payload); values != nil {
+			return values
+		}
+	}
+	return jsonPayload(in.Payload)
 }
 
 // selectAsyncExample selects a message example using the x-mock-* semantics
@@ -128,8 +248,9 @@ func (e *exampleEngine) SelectAsyncExample(message *loader.MessageSpec, evaluato
 		if extensions.ValueSkip(view) {
 			continue
 		}
+		once := extensions.ValueOnce(view)
 		onceID := opID + ":" + exampleKey
-		if extensions.ValueOnce(view) && e.registry.isOnceUsed(onceID) {
+		if once && e.registry.isOnceUsed(onceID) {
 			continue
 		}
 		if match, ok := extensions.ValueMatch(view); ok {
@@ -138,8 +259,8 @@ func (e *exampleEngine) SelectAsyncExample(message *loader.MessageSpec, evaluato
 				continue
 			}
 		}
-		if extensions.ValueOnce(view) {
-			e.registry.markOnceUsed(onceID)
+		if once && !e.registry.consumeOnce(onceID) {
+			continue
 		}
 		return view, exampleKey
 	}

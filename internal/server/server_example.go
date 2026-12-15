@@ -13,7 +13,7 @@ import (
 func (s *Server) sweepExpiredExamples() { s.registry.sweepExpired() }
 
 func (s *Server) selectDynamicExample(mapping *RouteMapping, eval runtime.Evaluator) (*dynamicExample, string) {
-	return s.registry.selectDynamic(routeKey(mapping.Method, mapping.ChiPattern), eval)
+	return s.registry.selectDynamic(dynamicExampleKey(mapping), eval)
 }
 
 func (s *Server) selectResponse(mapping *RouteMapping, eval runtime.Evaluator) (string, *openapi3.Response) {

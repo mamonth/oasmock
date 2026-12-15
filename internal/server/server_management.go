@@ -17,12 +17,6 @@ import (
 	"github.com/xeipuuv/gojsonschema"
 )
 
-// matchesEventContext reports whether a match references the event context
-// ({$event.*}), which makes it an event-driven runtime trigger.
-func matchesEventContext(match map[string]any) bool {
-	return extensions.MatchReferencesEvent(match)
-}
-
 // triggerKindString maps an extensions.TriggerKind to the wire value used in
 // the POST /_mock/examples response "kind" field (OpenAPI enum: event|interval).
 func triggerKindString(kind extensions.TriggerKind) string {
@@ -109,7 +103,12 @@ type addExampleRequest struct {
 	Validate   *bool          `json:"validate"`
 	TTL        int            `json:"ttl"`
 	Conditions map[string]any `json:"conditions"`
-	Response   struct {
+	// intervalSet and delaySet record whether the async-only timing fields
+	// were present in the request body. Presence matters for sync targets
+	// because zero/negative values must still be rejected (RS.MAPI.28).
+	intervalSet bool
+	delaySet    bool
+	Response    struct {
 		Code    int               `json:"code"`
 		Headers map[string]string `json:"headers"`
 		Body    any               `json:"body"`
@@ -127,19 +126,33 @@ func (s *Server) handleAddExample(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Validate == nil || *req.Validate {
-		if mapping.Operation != nil && mapping.Responses != nil {
-			if verr := s.validateExampleResponse(req, mapping); verr != nil {
-				writeJSONError(w, http.StatusBadRequest, verr.Error())
-				return
-			}
-		}
+	if err := s.validateResolvedExample(req, mapping); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	if needsRuntimeRegistration(mapping, req) {
+	if isEmissionExample(mapping, req) {
 		s.registerAsyncRuntimeExample(w, req, mapping)
 		return
 	}
 	s.registerDynamicExample(w, req, mapping)
+}
+
+// validateResolvedExample runs the target-dependent validation after the
+// mapping has been resolved: AsyncAPI strict field validation and optional
+// OpenAPI response-body schema validation.
+func (s *Server) validateResolvedExample(req *addExampleRequest, mapping *RouteMapping) error {
+	if mapping.Protocol != "" {
+		if err := validateAsyncExampleRequest(mapping, req); err != nil {
+			return err
+		}
+	}
+	if req.Validate != nil && !*req.Validate {
+		return nil
+	}
+	if mapping.Operation == nil || mapping.Responses == nil {
+		return nil
+	}
+	return s.validateExampleResponse(req, mapping)
 }
 
 // validateExampleResponse validates an add-example response body against the
@@ -179,26 +192,26 @@ func responseSchemaFor(responses *openapi3.Responses, code int) *openapi3.Schema
 	return nil
 }
 
-// rejectRemovedMatchField rejects a stale top-level `match` field (RS.MAPI.37):
-// the async-only selector was removed in favor of the unified `conditions`, so
-// a body still carrying it must never be silently registered without its
-// selection conditions.
-func rejectRemovedMatchField(bodyBytes []byte) error {
+// decodeRawRequestFields decodes the raw request object. It rejects a stale
+// top-level `match` field the async-only selector was removed in favor of the
+// unified `conditions` (RS.MAPI.37), and returns the raw field map so field
+// presence can be checked even for zero values.
+func decodeRawRequestFields(bodyBytes []byte) (map[string]any, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
-		return fmt.Errorf("invalid JSON")
+		return nil, fmt.Errorf("invalid JSON")
 	}
 	if _, ok := raw["match"]; ok {
-		return fmt.Errorf("'match' is removed; use 'conditions'")
+		return nil, fmt.Errorf("'match' is removed; use 'conditions'")
 	}
-	return nil
+	return raw, nil
 }
 
 // rejectSyncTimingFields rejects the async-only timing fields on an OpenAPI
 // (sync) target (RS.MAPI.28): interval/delay are only meaningful for AsyncAPI
-// routes.
+// routes, and presence is rejected even when the JSON value is zero.
 func rejectSyncTimingFields(req *addExampleRequest) error {
-	if req.Interval > 0 || req.Delay > 0 {
+	if req.intervalSet || req.delaySet {
 		return fmt.Errorf("'interval' and 'delay' are only valid on an AsyncAPI target")
 	}
 	return nil
@@ -214,32 +227,111 @@ func decodeAddExampleRequest(r *http.Request) (*addExampleRequest, error) {
 	if err := validateAddExampleRequest(bodyBytes); err != nil {
 		return nil, err
 	}
-	if err := rejectRemovedMatchField(bodyBytes); err != nil {
+	raw, err := decodeRawRequestFields(bodyBytes)
+	if err != nil {
 		return nil, err
 	}
 	var req addExampleRequest
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		return nil, fmt.Errorf("invalid JSON")
 	}
+	_, req.intervalSet = raw["interval"]
+	_, req.delaySet = raw["delay"]
 	if req.Response.Code == 0 || (req.Path == "" && req.Channel == "") {
 		return nil, fmt.Errorf("missing required fields")
 	}
 	req.Method = cmp.Or(req.Method, DefaultMethod)
-
-	// Single-trigger rule (RS.MAPI.29): an async target has exactly one
-	// trigger — interval OR an {$event.*}-based match, never both.
-	if matchesEventContext(req.Conditions) && req.Interval > 0 {
-		return nil, fmt.Errorf("'interval' and an event-based 'conditions' are mutually exclusive")
-	}
 	return &req, nil
 }
 
-// rejectNonEventAsyncConditions rejects an async target whose conditions
-// reference only {$connection.*} or literal values (no {$event.*}): a runtime
-// example needs a trigger, and a connection-only match has none (RS.MAPI.35).
-func rejectNonEventAsyncConditions(mapping *RouteMapping, req *addExampleRequest) error {
-	if mapping.Protocol != "" && len(req.Conditions) > 0 && !matchesEventContext(req.Conditions) {
-		return fmt.Errorf("async target 'conditions' must reference the event context ({$event.*}); use 'interval' for periodic emission")
+// asyncExamplePlane is the single plane an AsyncAPI example is registered on.
+type asyncExamplePlane int
+
+const (
+	// asyncPlaneReply examples are selected against an inbound message/request.
+	asyncPlaneReply asyncExamplePlane = iota
+	// asyncPlaneEmission examples are driven by the event broker or scheduler.
+	asyncPlaneEmission
+)
+
+// maxAsyncReplyDelayMs bounds a reply delay (24h) so time.Duration cannot
+// overflow and pending reply queues stay bounded.
+const maxAsyncReplyDelayMs = extensions.MaxReplyDelayMs
+
+// asyncConditionContexts summarizes which expression contexts a conditions map
+// references.
+type asyncConditionContexts struct {
+	event      bool
+	reply      bool
+	connection bool
+}
+
+// classifyAsyncExample is the single AsyncAPI condition classifier used by
+// target resolution and add-example registration (design D1). It is independent
+// of operation action and maps conditions/interval to exactly one plane or an
+// error.
+func classifyAsyncExample(mapping *RouteMapping, req *addExampleRequest) (asyncExamplePlane, error) {
+	if err := validateAsyncTrigger(req); err != nil {
+		return 0, err
+	}
+	ctx := asyncConditionContexts{
+		event:      extensions.MatchReferencesEvent(req.Conditions),
+		reply:      extensions.MatchReferencesReplyContext(req.Conditions),
+		connection: extensions.MatchReferencesConnection(req.Conditions),
+	}
+	if err := validateAsyncContextCombination(mapping, ctx); err != nil {
+		return 0, err
+	}
+	return asyncPlaneFor(req, ctx)
+}
+
+// validateAsyncTrigger rejects interval/condition mutual exclusion and
+// non-positive intervals.
+func validateAsyncTrigger(req *addExampleRequest) error {
+	if req.Interval > 0 && len(req.Conditions) > 0 {
+		return fmt.Errorf("'interval' and 'conditions' are mutually exclusive")
+	}
+	if req.Interval < 0 {
+		return fmt.Errorf("'interval' must be a positive integer")
+	}
+	return nil
+}
+
+// validateAsyncContextCombination rejects mixed event/reply contexts and
+// connection conditions on HTTP targets.
+func validateAsyncContextCombination(mapping *RouteMapping, ctx asyncConditionContexts) error {
+	if ctx.connection && mapping.Protocol == asyncapi.ProtocolHTTP {
+		return fmt.Errorf("{$connection.*} conditions are not supported on an HTTP target: HTTP has no persistent connection context")
+	}
+	if ctx.event && ctx.reply {
+		return fmt.Errorf("'conditions' mix the event context ({$event.*}) with a reply context ({$request.*}/{$message.*}/{$channel.*})")
+	}
+	return nil
+}
+
+// asyncPlaneFor maps a validated request to emission or reply, rejecting
+// connection-only and literal-only condition maps.
+func asyncPlaneFor(req *addExampleRequest, ctx asyncConditionContexts) (asyncExamplePlane, error) {
+	if ctx.event || req.Interval > 0 {
+		return asyncPlaneEmission, nil
+	}
+	if ctx.reply || len(req.Conditions) == 0 {
+		return asyncPlaneReply, nil
+	}
+	return 0, fmt.Errorf("async target 'conditions' must reference the event context ({$event.*}) or a reply context ({$request.*}/{$message.*}/{$channel.*}); connection-only or literal-only matches have no trigger")
+}
+
+// validateAsyncExampleRequest enforces AsyncAPI-only field constraints that
+// depend on the resolved target: HTTP status range and reply delay bounds.
+func validateAsyncExampleRequest(mapping *RouteMapping, req *addExampleRequest) error {
+	if _, err := classifyAsyncExample(mapping, req); err != nil {
+		return err
+	}
+	if req.Response.Code < 100 || req.Response.Code > 599 {
+		return fmt.Errorf("response.code %d is outside the valid HTTP status range 100..599", req.Response.Code)
+	}
+	if req.Delay < 0 || req.Delay > maxAsyncReplyDelayMs {
+		return fmt.Errorf("delay %d is outside the supported reply delay range 0..%d ms", req.Delay, maxAsyncReplyDelayMs)
 	}
 	return nil
 }
@@ -264,7 +356,7 @@ func (s *Server) resolveExampleTarget(req *addExampleRequest) (*RouteMapping, er
 		if mapping == nil {
 			return nil, fmt.Errorf("no matching route found")
 		}
-		if err := rejectNonEventAsyncConditions(mapping, req); err != nil {
+		if _, err := classifyAsyncExample(mapping, req); err != nil {
 			return nil, err
 		}
 		return mapping, nil
@@ -303,10 +395,13 @@ func (s *Server) hubRouteMapping(protocol, channel string) *RouteMapping {
 	}
 }
 
-// needsRuntimeRegistration reports whether an async target carries a trigger
-// (conditions or interval) that registers through the event broker / scheduler.
-func needsRuntimeRegistration(mapping *RouteMapping, req *addExampleRequest) bool {
-	return mapping.Protocol != "" && (len(req.Conditions) > 0 || req.Interval > 0)
+// isEmissionExample reports whether an async target belongs to the emission
+// plane (event or interval) rather than the dynamic reply registry.
+func isEmissionExample(mapping *RouteMapping, req *addExampleRequest) bool {
+	if mapping.Protocol == "" {
+		return false
+	}
+	return req.Interval > 0 || extensions.MatchReferencesEvent(req.Conditions)
 }
 
 // registerAsyncRuntimeExample registers an event-driven or periodically driven
@@ -351,12 +446,17 @@ func (s *Server) registerAsyncRuntimeExample(w http.ResponseWriter, req *addExam
 // registerDynamicExample stores a sync or async reply example in the example
 // registry and responds with its id.
 func (s *Server) registerDynamicExample(w http.ResponseWriter, req *addExampleRequest, mapping *RouteMapping) {
+	if mapping.Protocol != "" && (req.Delay < 0 || req.Delay > maxAsyncReplyDelayMs) {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("delay %d is outside the supported reply delay range 0..%d ms", req.Delay, maxAsyncReplyDelayMs))
+		return
+	}
 	id := newExampleID("dynex")
 	example := dynamicExample{
 		onceID:     id,
 		once:       req.Once,
 		conditions: req.Conditions,
 		ttl:        req.TTL,
+		delay:      req.Delay,
 	}
 	if req.TTL > 0 {
 		example.addedAt = time.Now()
@@ -365,7 +465,7 @@ func (s *Server) registerDynamicExample(w http.ResponseWriter, req *addExampleRe
 	example.response.headers = req.Response.Headers
 	example.response.body = req.Response.Body
 	// Store under mapping key
-	key := routeKey(mapping.Method, mapping.ChiPattern)
+	key := dynamicExampleKey(mapping)
 	if s.config.Verbose {
 		slog.Debug("handleAddExample: storing dynamic example",
 			"key", key,

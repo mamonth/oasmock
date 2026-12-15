@@ -33,10 +33,10 @@ type Trigger struct {
 // ClassifyTrigger classifies a message example from its x-mock-match timing
 // extensions (design D3). It rejects mixed match contexts ({$event.*} with
 // {$request.*}/{$message.*}/{$channel.*}, RS.EXT.20), dual triggers (interval
-// alongside any x-mock-match, RS.EXT.28), non-literal event identities
-// (a {$event.name} condition whose value is itself an expression, since the
-// produced subscription key could never match a fired identity) and
-// declared-but-invalid timing values (a non-positive or fractional
+// alongside any x-mock-match, RS.EXT.28), templated event identities
+// (a {$event.name} condition value containing any {$...} template, whole or
+// embedded, since the produced subscription key could never match a fired
+// identity — RS.EXT.33) and declared-but-invalid timing values (a non-positive or fractional
 // x-mock-interval or a negative/fractional x-mock-delay, RS.EXT.22-23) instead
 // of silently reclassifying the example.
 //
@@ -48,6 +48,20 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 
 	if hasMatch && MatchMixedContext(match) {
 		return trig, fmt.Errorf("x-mock-match mixes event conditions with request/message/channel conditions; an example may target a single context")
+	}
+
+	if hasDelay(ev) {
+		delay, ok := ValueDelay(ev)
+		if !ok {
+			return trig, fmt.Errorf("x-mock-delay must be an integer number of milliseconds")
+		}
+		if delay < 0 {
+			return trig, fmt.Errorf("x-mock-delay cannot be negative")
+		}
+		if delay > MaxReplyDelayMs {
+			return trig, fmt.Errorf("x-mock-delay %d exceeds the maximum delay of %d ms", delay, MaxReplyDelayMs)
+		}
+		trig.Delay = delay
 	}
 
 	if interval, hasInterval := ValueInterval(ev); hasInterval {
@@ -64,22 +78,11 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 		return trig, fmt.Errorf("x-mock-interval must be a positive integer")
 	}
 
-	if hasDelay(ev) {
-		delay, ok := ValueDelay(ev)
-		if !ok {
-			return trig, fmt.Errorf("x-mock-delay must be an integer number of milliseconds")
-		}
-		if delay < 0 {
-			return trig, fmt.Errorf("x-mock-delay cannot be negative")
-		}
-		trig.Delay = delay
-	}
-
 	if hasMatch && MatchReferencesEvent(match) {
 		trig.Kind = TriggerEvent
 		if identity, ok := EventIdentity(match); ok {
-			if isFullExpression(identity) {
-				return trig, fmt.Errorf("{$event.name} identity must be a literal string, not a runtime expression (got %q)", identity)
+			if hasTemplate(identity) {
+				return trig, fmt.Errorf("{$event.name} identity must be a template-free literal string, not contain a runtime template (got %q)", identity)
 			}
 			trig.Identity = identity
 		}

@@ -88,7 +88,7 @@ func TestAsyncDynamicExample_ReplyContextConditionsHonored(t *testing.T) {
 
 	// Register a management-injected dynamic example guarded by a reply-context
 	// ({$message.*}) condition (RS.MAPI.36).
-	key := routeKey(mapping.Method, mapping.ChiPattern)
+	key := dynamicExampleKey(mapping)
 	srv.registry.addDynamic(key, dynamicExample{
 		onceID:     "dynex-1",
 		conditions: map[string]any{"{$message.payload.kind}": "urgent"},
