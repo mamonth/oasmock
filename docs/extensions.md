@@ -48,17 +48,19 @@ An example whose `x-mock-match` references `{$event.*}` is classified at load as
 
 When a match pins the identity (`{$event.name}`), the condition value **must be a literal string**: an expression value (e.g. `{$state.envName}`) is rejected at load, because the produced subscription key could never match a fired identity. A match that references the event context without an `{$event.name}` condition (e.g. `'{$connection.id}': '{$event.connectionId'}`) still registers as an event-driven example with a **wildcard identity** that evaluates against every fired event.
 
-Condition **values** follow the context of their key: on an event/connection key a full-expression value (e.g. `'{$connection.id}': '{$event.connectionId}'`) is resolved before comparison, while values on the reply-path contexts (`{$request.*}`/`{$message.*}`/`{$channel.*}`) are always compared literally.
+Condition **values** that are full runtime-expression strings are evaluated before comparison for **every** context, including reply contexts (`'type': '{$message.payload.type}'` compares the resolved payload value rather than the literal expression text). An evaluation failure or unavailable source fails closed: the example does not match, a warning is logged in verbose mode, and a `x-mock-once` example is not consumed by the failed match.
 
 ### Per-connection recipient matching (`{$connection.*}`)
 
 For event-driven examples, conditions referencing the connection context become a **per-connection recipient filter** evaluated at delivery time in two phases: non-connection conditions are evaluated once per emission, and `{$connection.*}` conditions are evaluated against each candidate consumer. Only consumers satisfying both phases receive the message. When no condition references `{$connection.*}`, delivery broadcasts to all consumers of the channel.
 
+On WS/SignalR reply examples, `{$connection.*}` resolves the connection's upgrade metadata and may be combined with reply-context conditions. On HTTP AsyncAPI targets any `{$connection.*}` condition is rejected at registration with HTTP 400 (HTTP has no persistent connection). Raw WS frames do not invent per-frame message headers (`{$message.headers.*}` fails closed there); upgrade headers are available only through `{$connection.header.*}`.
+
 | Expression                         | Description                                          |
 |------------------------------------|------------------------------------------------------|
 | `{$connection.id}`                 | Consumer connection id                               |
 | `{$connection.channel}`            | Channel address the consumer connected to            |
-| `{$connection.path}`               | Concrete upgrade path of a SignalR connection (including captured path-parameter values, e.g. a per-account `{accountId}` segment) |
+| `{$connection.path}`               | Concrete upgrade path (including captured path-parameter values for WS/SignalR) |
 | `{$connection.query.<key>}`        | Query parameter captured at upgrade                  |
 | `{$connection.header.<key>}`       | Request header captured at upgrade (lower-cased)     |
 
@@ -72,7 +74,34 @@ examples:
       '{$connection.id}': '{$event.connectionId}'
 ```
 
-A condition referencing `{$connection.*}` on a reply-path example (no connection context available) never matches, and in verbose mode a warning is logged.
+### Dynamic async reply examples (reply-path matching)
+
+An AsyncAPI message example (or a `POST /_mock/examples` async target) is routed to exactly one plane:
+
+| Conditions / timing input | Result |
+|---|---|
+| `interval > 0` with any `conditions` | rejected (HTTP 400 / load error) |
+| `{$event.*}` mixed with `{$request.*}`/`{$message.*}`/`{$channel.*}` | rejected |
+| `{$event.*}` (optionally with `{$connection.*}`) | emission (event broker) |
+| reply context (`{$request.*}`/`{$message.*}`/`{$channel.*}`), optionally with `{$connection.*}` on WS/SignalR | dynamic reply registry |
+| no conditions and `interval == 0` | unconditional dynamic reply |
+| `{$connection.*}`-only or literal-only conditions | rejected |
+| any `{$connection.*}` condition on an HTTP target | rejected |
+| `response.code` outside 100..599 on an AsyncAPI target | rejected |
+| reply `delay`/`x-mock-delay` outside 0..86400000 ms, negative, or fractional | rejected |
+
+Reply selection evaluates **dynamic reply examples first in registration order** (first matching eligible wins), then static spec examples in definition order; a dynamic example that does not match or was already consumed falls through to static examples. Registry keys include protocol, method, and full channel/route pattern, so HTTP/WS/SignalR examples with similar paths never share.
+
+Reply conditions expose `{$request.*}` (query, cookies, headers, path, parsed body on HTTP), `{$message.payload.*}`, `{$message.headers.*}` where the transport supplies headers, `{$channel.*}`, `{$state.*}`, `{$env.*}`, and `{$connection.*}` on WS/SignalR. SignalR invocation arguments become the message payload (single argument directly, multiple as an array, none as `{}`).
+
+- `once` is consumed atomically at match time, globally across connections and for both dynamic and static reply examples (concurrent requests cannot both consume one example). Consumption happens before rendering/scheduling; render errors, HTTP cancellation, or disconnect keep it consumed. Non-matching/condition-failure evaluations do not consume it.
+- `ttl` is measured from registration and checked at match time; a matched example completes its delayed write even if TTL expires during the delay. `DELETE /_mock/examples/{id}` removes the example and its once marker.
+- `delay` renders payload and headers at match time (so later state changes do not alter them) and delays only the transport write. Dynamic HTTP replies apply validated `response.code` and fresh rendered `response.headers` per match; a user `Content-Type` wins case-insensitively over the adapter default `application/json`. WS/SignalR replies accept and validate `response.code`/`response.headers` but ignore them; the frame/result is the rendered `response.body`.
+- A `receive` channel's WS connect snapshot is emission: conditioned dynamic reply examples do not replace it, while unconditional dynamic examples retain the legacy snapshot override. Inbound frames on `action: receive` channels still use the reply path.
+- WS/SignalR reply writes use one per-connection FIFO scheduler (delayed replies, zero-delay replies, acks, and error frames cannot overtake each other) without blocking the read loop. Pending writes are capped at 1024 per connection; exceeding the cap closes the connection with WebSocket close code 1013 and reason `reply queue full` and cancels pending timers. Pending writes are also cancelled on disconnect and server shutdown.
+- HTTP replies wait on a timer honoring request-context cancellation and skip writing if the client cancels before the write starts.
+- SignalR dynamic replies cover inbound `Invocation` (`Completion.result`) and the initial `StreamInvocation` snapshot (`StreamItem.item`); subsequent stream pushes remain emission and never select dynamic replies. A delayed snapshot is ordered so pushes cannot overtake it.
+- Request history remains inbound-oriented: the async exchange record is created while processing the inbound request, before any reply delay/write, and is not rewritten after dynamic status/headers, cancellation, or disconnect.
 
 ### x-mock-interval / x-mock-delay
 
@@ -90,7 +119,7 @@ examples:
     x-mock-interval: 1000
 ```
 
-- `x-mock-delay`: integer milliseconds (default 0) delaying emission after an event fire.
+- `x-mock-delay`: integer milliseconds (default 0) delaying emission after an event fire, or delaying a send-reply write after its match. Reply payloads/headers are rendered at match time; only the write is delayed.
 
 ```yaml
 examples:
@@ -102,7 +131,7 @@ examples:
     x-mock-delay: 150
 ```
 
-Timing values are integer milliseconds: a fractional value (e.g. `x-mock-interval: 2.5`) is rejected at load instead of being silently truncated. Periodically driven examples honor `x-mock-skip` like every other example and are not emitted while it is set.
+Timing values are integer milliseconds: fractional values (e.g. `x-mock-interval: 2.5` or `x-mock-delay: 2.5`) are rejected at load instead of being silently truncated; negative values are rejected. Reply delays are bounded to `0..86400000` ms (24 hours) and values above that bound are rejected at load/registration with a clear error. Periodically driven examples honor `x-mock-skip` like every other example and are not emitted while it is set.
 
 ### Runtime conditions and timing (management API)
 
@@ -280,4 +309,6 @@ Value modifiers can be specified after a `|` sign. Example: `{$request.path.para
 | `{$state.someSavedParam}`              | State data (set previously with `x-mock-set-state`) |
 | `{$env.ENV_VAR}`                       | Runtime environment variables                       |
 | `{$event.name}` / `{$event.data}` / `{$event.<field>}` | Event identity, whole payload, and payload fields (async-driven examples) |
-| `{$connection.id}` / `{$connection.channel}` / `{$connection.path}` / `{$connection.query.<key>}` / `{$connection.header.<key>}` | Per-connection recipient matching (event delivery) |
+| `{$connection.id}` / `{$connection.channel}` / `{$connection.path}` / `{$connection.query.<key>}` / `{$connection.header.<key>}` | Per-connection matching (event delivery, and WS/SignalR reply contexts; rejected on HTTP reply registration) |
+| `{$message.payload.<field>}` / `{$message.headers.<key>}` | Inbound AsyncAPI message payload and headers (where the transport supplies headers) |
+| `{$channel.<param>}` | AsyncAPI channel address parameters |

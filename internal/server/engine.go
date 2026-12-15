@@ -128,13 +128,16 @@ func (e *exampleEngine) generateResponse(example *openapi3.Example, dynExample *
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("failed to marshal response body: %w", err)
 	}
-	headers = dynExample.response.headers
-	// Evaluate runtime expressions in header values
-	for k, v := range headers {
+	// Render header templates into a fresh map per match; the stored example
+	// must never be mutated or leaked across requests (RS.MAPI.61).
+	headers = make(map[string]string, len(dynExample.response.headers))
+	for k, v := range dynExample.response.headers {
 		resolved, err := e.evaluateExpressionInString(v, eval)
-		if err == nil {
-			headers[k] = resolved
+		if err != nil {
+			headers[k] = v
+			continue
 		}
+		headers[k] = resolved
 	}
 	statusCode = strconv.Itoa(dynExample.response.code)
 	return
@@ -179,7 +182,9 @@ func (e *exampleEngine) selectFromBucket(bucket map[string]*openapi3.Example, ke
 			}
 		}
 		if extensions.ExtractOnce(ex) {
-			e.registry.markOnceUsed(opID + ":" + k)
+			if !e.registry.consumeOnce(opID + ":" + k) {
+				continue
+			}
 			if e.verbose {
 				slog.Debug("Marked example as used (x-mock-once)", "example", k)
 			}

@@ -440,11 +440,18 @@ components:
               - type: object
           description: |
             Conditions to match the request. Keys can be runtime expressions,
-            values can be literal values or JSON schemas for validation.
-            Keys may reference the reply contexts ({$request.*}, {$message.*},
-            {$channel.*}) for OpenAPI/AsyncAPI reply examples, or the event and
-            connection contexts ({$event.*}, {$connection.*}) for async-driven
-            delivery.
+            values can be literal values, JSON schemas for validation, or full
+            runtime-expression strings (evaluated before comparison in every
+            context, including reply contexts).
+            Reply contexts ({$request.*}, {$message.*}, {$channel.*}) register
+            an AsyncAPI dynamic reply; the event context ({$event.*}) registers
+            emission and the connection context ({$connection.*}) is available
+            on WS/SignalR replies and event delivery. Mixing event and reply
+            contexts, connection-only/literal-only conditions, and any
+            {$connection.*} condition on an HTTP AsyncAPI target are rejected
+            with HTTP 400. For AsyncAPI targets, a match without event/reply
+            contexts and without an interval registers an unconditional dynamic
+            reply example.
         response:
           $ref: '#/components/schemas/ExampleResponse'
     NewExampleRequestSync:
@@ -492,8 +499,12 @@ components:
               minimum: 0
               default: 0
               description: |
-                AsyncAPI-only. Millisecond delay before emission after a fire
-                (mirrors x-mock-delay).
+                AsyncAPI-only. Integer millisecond delay applied to a reply
+                write (or emission after a fire; mirrors x-mock-delay). Reply
+                delays must be in 0..86400000 ms (24h); negative, fractional,
+                or larger delays are rejected with HTTP 400. Reply payloads and
+                headers are rendered at match time and only the transport write
+                is delayed.
     AddExampleRequest:
       description: |
         Target discriminator over the concrete example schemas: the sync
@@ -509,7 +520,12 @@ components:
       properties:
         code:
           type: integer
-          description: HTTP status code (required)
+          description: |
+            HTTP status code (required; stays required for every target).
+            For AsyncAPI targets it must be an integer in 100..599; values
+            outside that range are rejected with HTTP 400. Applied to HTTP
+            AsyncAPI responses; WS/SignalR replies accept and validate it but
+            ignore it (the rendered body is the frame/result payload).
         headers:
           type: object
           additionalProperties:

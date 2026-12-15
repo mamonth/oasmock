@@ -9,15 +9,15 @@ import (
 )
 
 /*
-Scenario: Reply-path condition values are compared literally
+Scenario: Reply-path condition values are evaluated
 Given an x-mock-match whose key references the reply context and whose value is
 a full runtime expression string
 When EvaluateParamsMatch runs on the reply path
-Then the value is compared as a literal string, not pre-resolved
+Then the value expression is resolved before comparison
 
-Related spec scenarios: RS.EXT.30
+Related spec scenarios: RS.EXT.30, RS.ATM.22
 */
-func TestEvaluateParamsMatch_ReplyConditionValueStaysLiteral(t *testing.T) {
+func TestEvaluateParamsMatch_ReplyConditionValueEvaluated(t *testing.T) {
 	t.Parallel()
 
 	eval := newMatchEvaluator(&runtime.RequestSource{
@@ -27,7 +27,31 @@ func TestEvaluateParamsMatch_ReplyConditionValueStaysLiteral(t *testing.T) {
 	pm := ParamsMatch{"{$request.query.id}": "{$state.token}"}
 	ok, err := EvaluateParamsMatch(pm, eval)
 	require.NoError(t, err)
-	assert.False(t, ok, "a reply-path condition value must be compared literally, never resolved")
+	assert.True(t, ok, "a reply-path condition value must be resolved before comparison")
+}
+
+/*
+Scenario: Reply condition value expression matches message payload field
+Given a reply condition whose value is {$message.payload.type} and a message
+payload with type subscribe
+When EvaluateParamsMatch runs
+Then the condition matches using the resolved payload value
+
+Related spec scenarios: RS.ATM.22, RS.MAPI.55
+*/
+func TestEvaluateParamsMatch_ReplyConditionValueMessagePayload(t *testing.T) {
+	t.Parallel()
+
+	eval := runtime.NewEvaluator()
+	eval.AddSource(runtime.SourceRequest, &runtime.RequestSource{
+		QueryParams: map[string][]string{"type": {"subscribe"}},
+	})
+	eval.AddSource(runtime.SourceMessage, &runtime.MessageSource{
+		Payload: map[string]any{"type": "subscribe"},
+	})
+	ok, err := EvaluateParamsMatch(ParamsMatch{"{$request.query.type}": "{$message.payload.type}"}, eval)
+	require.NoError(t, err)
+	assert.True(t, ok, "resolved expression value subscribe must match request query value")
 }
 
 /*

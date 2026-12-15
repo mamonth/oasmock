@@ -152,9 +152,17 @@ func (c *ConnectionSource) Get(path string) (any, bool) {
 	case "query":
 		return multiValueLookup(c.Query, parts[1:])
 	case "header":
-		return multiValueLookup(c.Headers, parts[1:])
+		return multiValueHeaderLookup(c.Headers, parts[1:])
 	}
 	return nil, false
+}
+
+// multiValueHeaderLookup resolves a lower-cased connection header lookup.
+func multiValueHeaderLookup(m map[string][]string, keys []string) (any, bool) {
+	if len(keys) != 1 {
+		return nil, false
+	}
+	return multiValueLookup(m, []string{strings.ToLower(keys[0])})
 }
 
 // multiValueLookup returns a single value when a key has one entry, the
@@ -225,7 +233,10 @@ func (m *MessageSource) Get(path string) (any, bool) {
 		return getNested(m.Payload, parts[1:])
 	case "headers":
 		if len(parts) == 2 {
-			v, ok := m.Headers[parts[1]]
+			if v, ok := m.Headers[parts[1]]; ok {
+				return v, true
+			}
+			v, ok := m.Headers[strings.ToLower(parts[1])]
 			return v, ok
 		}
 	}

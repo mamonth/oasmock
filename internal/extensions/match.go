@@ -83,6 +83,10 @@ func getCachedSchema(schema map[string]any) (*gojsonschema.Schema, error) {
 	return compiled, nil
 }
 
+// MaxReplyDelayMs is the upper bound (24 hours) for a reply delay in
+// milliseconds. It prevents time.Duration overflow and unbounded timer queues.
+const MaxReplyDelayMs = 86_400_000
+
 // EvaluateParamsMatch evaluates whether the given params match the conditions.
 // An evaluation failure (an expression source unavailable in the context, e.g.
 // {$event.*} on the reply path) fails closed; when verbose is true the failure
@@ -92,15 +96,14 @@ func getCachedSchema(schema map[string]any) (*gojsonschema.Schema, error) {
 func EvaluateParamsMatch(pm ParamsMatch, eval runtime.Evaluator, verbose ...bool) (bool, error) {
 	keepVerbose := len(verbose) > 0 && verbose[0]
 	for expr, condition := range pm {
-		// Pre-evaluate the condition value when it is itself a runtime
-		// expression AND the key references the new event/connection contexts
-		// (design D6): a condition like
-		// '{$connection.id}': '{$event.connectionId}' compares resolved values.
-		// Reply-path conditions keep literal value semantics so sync matching
-		// is unchanged.
-		if str, ok := condition.(string); ok && isFullExpression(str) && referencesNewMatchContext(expr) {
+		// Pre-evaluate a condition value that is itself a full runtime
+		// expression for every context (design D11): a condition like
+		// '{$connection.id}': '{$event.connectionId}' compares resolved values,
+		// and a reply condition "type": "{$message.payload.type}" compares the
+		// evaluated payload value rather than the literal expression text.
+		if str, ok := condition.(string); ok && isFullExpression(str) {
 			resolved, err := eval.Evaluate(str)
-			if err != nil {
+			if err != nil || resolved == nil {
 				logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: condition expression evaluation failed", "expr", expr, "condition", str, "err", err)
 				return false, nil
 			}
@@ -109,9 +112,9 @@ func EvaluateParamsMatch(pm ParamsMatch, eval runtime.Evaluator, verbose ...bool
 
 		// Evaluate the runtime expression
 		value, err := eval.Evaluate(expr)
-		if err != nil {
-			// If expression cannot be evaluated, treat as mismatch
-			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: expression evaluation failed", "expr", expr, "err", err)
+		if err != nil || value == nil {
+			// An unavailable source or missing path fails closed (RS.EXT.29).
+			logMatchEvalFailure(keepVerbose, "EvaluateParamsMatch: expression evaluation failed", "expr", expr, "value", value, "err", err)
 			return false, nil
 		}
 		slog.Debug("EvaluateParamsMatch: expression evaluated", "expr", expr, "value", value, "condition", condition)
@@ -146,14 +149,6 @@ func logMatchEvalFailure(verbose bool, msg string, args ...any) {
 		return
 	}
 	slog.Debug(msg, args...)
-}
-
-// referencesNewMatchContext reports whether a condition key references the
-// event or connection context, the two contexts added by this change. Only
-// those conditions pre-resolve full-expression values (design D6); reply-path
-// conditions keep literal value semantics.
-func referencesNewMatchContext(expr string) bool {
-	return eventRefPattern.MatchString(expr) || connectionRefPattern.MatchString(expr)
 }
 
 // ReferencesEvent reports whether a condition key or value references the
@@ -208,6 +203,17 @@ var nonEventContextPattern = regexp.MustCompile(`\{\$(request|message|channel)\.
 func MatchReferencesEvent(match map[string]any) bool {
 	for expr, condition := range match {
 		if ReferencesEvent(expr, condition) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchReferencesReplyContext reports whether any condition in a match
+// references a reply context ({$request.*}/{$message.*}/{$channel.*}).
+func MatchReferencesReplyContext(match map[string]any) bool {
+	for expr, condition := range match {
+		if ReferencesNonEventContext(expr, condition) {
 			return true
 		}
 	}

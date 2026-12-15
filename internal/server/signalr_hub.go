@@ -98,11 +98,12 @@ func signalRExchangePayload(args []any) []byte {
 
 // signalRConnection is a single SignalR client connection.
 type signalRConnection struct {
-	id      string
-	token   string
-	conn    *websocket.Conn
-	writer  *wsWriter
-	streams map[string]*signalRStream // invocationId -> open stream
+	id        string
+	token     string
+	conn      *websocket.Conn
+	writer    *wsWriter
+	scheduler *replyScheduler
+	streams   map[string]*signalRStream // invocationId -> open stream
 	// query/headers capture the upgrade-time metadata for {$connection.*}
 	// evaluation (RS.EXT.27).
 	query   map[string][]string
@@ -247,16 +248,21 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wr := newWSWriter(conn)
+	scheduler := newReplyScheduler(maxPendingReplyWrites, func() {
+		wr.writeClose(websocket.CloseTryAgainLater, "reply queue full")
+		wr.close()
+	})
 
 	sc := &signalRConnection{
-		id:      connID,
-		token:   token,
-		conn:    conn,
-		writer:  wr,
-		streams: make(map[string]*signalRStream),
-		query:   r.URL.Query(),
-		headers: lowerHeaderKeys(r.Header),
-		path:    r.URL.Path,
+		id:        connID,
+		token:     token,
+		conn:      conn,
+		writer:    wr,
+		scheduler: scheduler,
+		streams:   make(map[string]*signalRStream),
+		query:     r.URL.Query(),
+		headers:   lowerHeaderKeys(r.Header),
+		path:      r.URL.Path,
 	}
 	h.conns.register(sc)
 
@@ -280,6 +286,7 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 		// The connection's open streams are discarded with the connection
 		// object: unregistering makes them undiscoverable (openStreamsForChannel
 		// iterates the registry), so no separate stream cleanup is needed.
+		scheduler.close()
 		h.conns.unregister(connID)
 		wr.close()
 		if h.hooks.OnDisconnect != nil {
@@ -288,6 +295,16 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	h.runConnection(sc)
+}
+
+// shutdown cancels pending delayed reply writes on every live hub connection.
+func (h *signalRHub) shutdown() {
+	if h == nil || h.conns == nil {
+		return
+	}
+	for _, sc := range h.conns.connections() {
+		sc.scheduler.close()
+	}
 }
 
 // buildSignalRHubs constructs a SignalR hub for each AsyncAPI document

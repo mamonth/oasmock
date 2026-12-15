@@ -60,6 +60,16 @@ func (m *hubManager) hubChannelForAddress(address string) (*signalRHub, string) 
 	return nil, ""
 }
 
+// shutdown cancels pending delayed reply writes across all hubs.
+func (m *hubManager) shutdown() {
+	if m == nil {
+		return
+	}
+	for _, hub := range m.hubs {
+		hub.shutdown()
+	}
+}
+
 // hasConnection reports whether a connection id is active on any hub.
 func (m *hubManager) hasConnection(id string) bool {
 	for _, hub := range m.hubs {
@@ -103,6 +113,7 @@ func (m *hubManager) Candidates(address string) []ConsumerInfo {
 				Channel:      ws.channel,
 				Query:        ws.query,
 				Headers:      ws.headers,
+				Path:         ws.path,
 				Protocol:     asyncapi.ProtocolWS,
 			})
 		}

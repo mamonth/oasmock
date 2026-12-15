@@ -7,6 +7,19 @@ import (
 	"github.com/mamonth/oasmock/internal/asyncapi"
 )
 
+// RenderIntent distinguishes an inbound reply evaluation from a connect-time
+// receive snapshot emission (design D2). The zero value is the inbound reply
+// path used by HTTP requests, WebSocket frames and SignalR invocations.
+type RenderIntent int
+
+const (
+	// RenderIntentReply evaluates an inbound message/request as a reply.
+	RenderIntentReply RenderIntent = iota
+	// RenderIntentReceiveSnapshot renders a receive channel's connect snapshot;
+	// conditioned dynamic reply examples are skipped for it.
+	RenderIntentReceiveSnapshot
+)
+
 // InboundMessage is a message received from a client on an AsyncAPI channel.
 type InboundMessage struct {
 	// Payload is the raw message bytes received from the client.
@@ -15,6 +28,10 @@ type InboundMessage struct {
 	Headers map[string]string
 	// PathParams carries resolved channel address parameters.
 	PathParams map[string]string
+	// QueryParams carries request query parameters for HTTP async requests.
+	QueryParams map[string][]string
+	// Cookies carries parsed request cookies for HTTP async requests.
+	Cookies map[string]string
 	// ConnectionID identifies the ws consumer connection.
 	ConnectionID string
 	// Protocol is the transport that carried the message ("http", "ws" or
@@ -23,20 +40,44 @@ type InboundMessage struct {
 	// ResolvedPath is the concrete request path with path parameters
 	// substituted. It is recorded alongside the route pattern kept in Path.
 	ResolvedPath string
+	// Intent distinguishes an inbound reply from a connect-time receive
+	// snapshot. The zero value is RenderIntentReply.
+	Intent RenderIntent
+	// Connection metadata captured at upgrade for {$connection.*} on WS and
+	// SignalR reply contexts (HTTP has no persistent connection).
+	ConnectionChannel string
+	ConnectionQuery   map[string][]string
+	ConnectionHeaders map[string][]string
+	ConnectionPath    string
+}
+
+// ReplyResult is the outcome of rendering an AsyncAPI inbound message through
+// the shared reply pipeline. Produced distinguishes "no reply" from a produced
+// reply whose payload is empty or null (design D5, task 3.1).
+type ReplyResult struct {
+	// Produced reports whether a reply example/message was rendered.
+	Produced bool
+	// Payload is the rendered reply payload bytes.
+	Payload []byte
+	// StatusCode is an optional HTTP status code (0 means the adapter default).
+	StatusCode int
+	// Headers are optional rendered HTTP response headers (fresh per match).
+	Headers map[string]string
+	// DelayMs is the reply write delay in milliseconds rendered at match time.
+	DelayMs int
 }
 
 // MessageHandler renders an AsyncAPI message example for a route through the
-// shared selection pipeline. Implementations return the outbound payload bytes
-// to write back to the client, or nil to emit nothing.
+// shared selection pipeline and returns the transport-neutral reply result.
 type MessageHandler interface {
-	HandleMessage(ctx context.Context, in InboundMessage) ([]byte, error)
+	HandleMessage(ctx context.Context, in InboundMessage) (ReplyResult, error)
 }
 
 // MessageHandlerFunc adapts a function to the MessageHandler interface.
-type MessageHandlerFunc func(ctx context.Context, in InboundMessage) ([]byte, error)
+type MessageHandlerFunc func(ctx context.Context, in InboundMessage) (ReplyResult, error)
 
 // HandleMessage implements MessageHandler.
-func (f MessageHandlerFunc) HandleMessage(ctx context.Context, in InboundMessage) ([]byte, error) {
+func (f MessageHandlerFunc) HandleMessage(ctx context.Context, in InboundMessage) (ReplyResult, error) {
 	return f(ctx, in)
 }
 

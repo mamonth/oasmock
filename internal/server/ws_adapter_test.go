@@ -134,8 +134,8 @@ func keepaliveMapping(path string) *RouteMapping {
 func newKeepaliveAdapter(t *testing.T, global *asyncapi.WSKeepalive, mapping *RouteMapping) (*wsProtocolAdapter, string) {
 	t.Helper()
 	adapter := newWSProtocolAdapter(global)
-	handler := MessageHandlerFunc(func(context.Context, InboundMessage) ([]byte, error) {
-		return []byte("{}"), nil
+	handler := MessageHandlerFunc(func(context.Context, InboundMessage) (ReplyResult, error) {
+		return ReplyResult{Produced: true, Payload: []byte("{}")}, nil
 	})
 	ts := httptest.NewServer(adapter.Handler(mapping, handler))
 	t.Cleanup(ts.Close)

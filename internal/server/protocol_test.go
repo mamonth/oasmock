@@ -75,8 +75,8 @@ func TestProtocolAdapter_HandlerBuilderContract(t *testing.T) {
 		gotHandler = h
 	}}
 
-	handler := MessageHandlerFunc(func(ctx context.Context, in InboundMessage) ([]byte, error) {
-		return []byte("ok"), nil
+	handler := MessageHandlerFunc(func(ctx context.Context, in InboundMessage) (ReplyResult, error) {
+		return ReplyResult{Produced: true, Payload: []byte("ok")}, nil
 	})
 	built := adapter.Handler(&RouteMapping{}, handler)
 	require.NotNil(t, built)

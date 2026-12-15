@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dynamic AsyncAPI reply examples via `POST /_mock/examples`: reply-context conditions (`{$request.*}`, `{$message.*}`, `{$channel.*}`), connection conditions on WS/SignalR, or no conditions now register a dynamic reply selected before static spec examples; HTTP async requests expose query, cookies, headers, path parameters, and parsed body, and SignalR `Invocation`/initial `StreamInvocation` snapshots participate in replies while subsequent stream pushes remain emission.
+- Reply delivery timing and bounds: match-time payload/header rendering with delayed transport writes, atomic global one-shot consumption for dynamic and static reply examples, per-connection ordered WS/SignalR reply schedulers, per-connection pending reply cap `1024`, max reply delay `86,400,000 ms` (24h), and WebSocket close code `1013` with reason `reply queue full` on overflow; pending writes cancel on disconnect/shutdown and HTTP cancellation.
 - Configurable raw WebSocket keepalive: the idle read deadline is now refreshed by every inbound frame, including control ping/pong frames, so clients that only ping (for example Binance private streams) stay connected. New options `--ws-read-idle`/`OASMOCK_WS_READ_IDLE`/`ws_read_idle` (default `60s`, `0s` disables), `--ws-read-idle-extension`, `--ws-ping-interval`, and `--ws-write-extends-read`, plus per-channel `x-ws-*` overrides. SignalR and the management stream keep their existing behavior.
 - Optional HTTPS listener served alongside plain HTTP, configured with `--tls-cert`, `--tls-key`, `--tls-port` (default `8443`), `OASMOCK_TLS_*` environment variables, or flat `tls_cert`/`tls_key`/`tls_port` config keys; both listeners share routes, state, history, `wss://` channels and SignalR hubs, and TLS 1.3 is negotiated when available (TLS 1.2 minimum). TLS certificate/key loading failures exit with the new code `5`.
 - Protocol-neutral async management prefix `/_mock/async/{push,consumers,disconnect}`
@@ -21,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Consumers listable without a `channel` filter — flat union across all channels (raw ws + SignalR streams)
 
 ### Changed
+- **BREAKING** AsyncAPI reply-context conditions (`{$request.*}`/`{$message.*}`/`{$channel.*}`, optionally with `{$connection.*}` on WS/SignalR) previously rejected with HTTP 400 now register a dynamic reply example; dynamic replies take precedence over static spec replies, so a newly accepted dynamic example can mask static examples.
+- **BREAKING** Reply `delay`/`x-mock-delay` previously accepted but ignored now delays the transport write (static spec replies carrying `x-mock-delay` now delay too); reply rendering still happens at match time. Reply delays outside `0..86,400,000 ms`, negative, or fractional are rejected at registration/load.
+- **BREAKING** HTTP AsyncAPI dynamic replies now apply validated `response.code` (100..599) and rendered `response.headers` instead of always returning 200 and ignoring headers; a user-supplied `Content-Type` wins case-insensitively over the default `application/json`, and header templates render into a fresh map per match. HTTP/WS/SignalR examples are isolated by protocol + method + channel/route pattern.
+- **BREAKING** Reply-path condition values that are full runtime-expression strings are now evaluated before comparison (previously compared literally, `RS.EXT.30`); unavailable sources fail closed in verbose-logged warnings without consuming one-shot examples.
+- **BREAKING** One-shot reply consumption is atomic and global across connections for dynamic and static reply examples; render errors, HTTP cancellation, and WS/SignalR disconnect/shutdown keep a selected one-shot consumed without automatic fallback.
+- Request history remains inbound-oriented: async exchange records are created before any reply delay/write and are not rewritten after dynamic status/header application, cancellation, or disconnect.
 - **BREAKING** Request history (`GET /_mock/requests`) now orders by a monotonic `seq` and returns newest first by default (`order=desc`; pass `order=asc` for the previous oldest-first order). `from_seq` is an exclusive direction-aware cursor, and the new `path_glob`/`path_prefix`, `protocol`, `response_code`, `body.<field>`, and `query.<field>` filters are validated with HTTP 400 on malformed input.
 - **BREAKING** Management requests under `/_mock/*` are no longer recorded in request history; history items gain `seq`, `protocol`, `direction`, `resolvedPath`, and `responseCode`, and async HTTP exchanges are recorded once instead of twice.
 - `AddExampleRequest` refactored into an abstract `NewExampleRequestBase` plus concrete `NewExampleRequestSync`/`NewExampleRequestAsync` schemas composed through `allOf`, selected by a `oneOf` on `AddExampleRequest` — same rejection semantics, cleaner target-kind partitioning
@@ -41,7 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `x-send-events` extension mapping shim — a message example is classified solely by its `x-mock-match`/`x-mock-interval`/reply trigger; a spec still carrying the key loads without error and the key is silently ignored
 
 ### Fixed
-- `x-mock-delay` now actually delays an async emission (it was parsed but never applied); a `connect` welcome honors it too
+- `x-mock-delay` now actually delays an async emission and a send-reply write (it was parsed but never applied); a `connect` welcome honors it too
+- Dynamic example rendering no longer mutates or leaks stored response headers across requests (fresh rendered header map per match)
+- WS receive connect snapshots are not replaced by conditioned dynamic reply examples while unconditional dynamic examples retain the legacy override
+- Raw WebSocket frames do not invent per-message headers; `{$message.headers.*}` fails closed there and upgrade metadata remains under `{$connection.*}`
 - A runtime async `match` without an `{$event.*}` reference is rejected with 400 instead of silently registering nothing
 - `DELETE /_mock/examples/{exampleId}` now also removes sync (OpenAPI) dynamic examples, not only async-driven ones
 - The `/_mock/stream` ping keepalive goroutine no longer leaks past the connection's lifetime

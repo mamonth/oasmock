@@ -50,6 +50,20 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 		return trig, fmt.Errorf("x-mock-match mixes event conditions with request/message/channel conditions; an example may target a single context")
 	}
 
+	if hasDelay(ev) {
+		delay, ok := ValueDelay(ev)
+		if !ok {
+			return trig, fmt.Errorf("x-mock-delay must be an integer number of milliseconds")
+		}
+		if delay < 0 {
+			return trig, fmt.Errorf("x-mock-delay cannot be negative")
+		}
+		if delay > MaxReplyDelayMs {
+			return trig, fmt.Errorf("x-mock-delay %d exceeds the maximum delay of %d ms", delay, MaxReplyDelayMs)
+		}
+		trig.Delay = delay
+	}
+
 	if interval, hasInterval := ValueInterval(ev); hasInterval {
 		if hasMatch {
 			return trig, fmt.Errorf("example declares both x-mock-interval and x-mock-match; a periodically driven example cannot carry a match — use one trigger")
@@ -62,17 +76,6 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 	// reclassification to a reply (RS.EXT.22).
 	if declaredInterval(ev) {
 		return trig, fmt.Errorf("x-mock-interval must be a positive integer")
-	}
-
-	if hasDelay(ev) {
-		delay, ok := ValueDelay(ev)
-		if !ok {
-			return trig, fmt.Errorf("x-mock-delay must be an integer number of milliseconds")
-		}
-		if delay < 0 {
-			return trig, fmt.Errorf("x-mock-delay cannot be negative")
-		}
-		trig.Delay = delay
 	}
 
 	if hasMatch && MatchReferencesEvent(match) {

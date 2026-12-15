@@ -210,13 +210,15 @@ func (w *wsWriter) close() {
 }
 
 // wsConnection is a single registered WebSocket consumer connection. Metadata
-// (query, headers) is captured at upgrade for {$connection.*} evaluation.
+// (query, headers, path) is captured at upgrade for {$connection.*} evaluation.
 type wsConnection struct {
-	id      string
-	channel string
-	writer  *wsWriter
-	query   map[string][]string
-	headers map[string][]string
+	id        string
+	channel   string
+	writer    *wsWriter
+	query     map[string][]string
+	headers   map[string][]string
+	path      string
+	scheduler *replyScheduler
 }
 
 // connectionRegistry tracks active WebSocket consumer connections per channel,
@@ -238,13 +240,18 @@ func newConnectionRegistry() *connectionRegistry {
 
 // register adds a connection and returns a fresh connection id.
 func (r *connectionRegistry) register(channel, id string, wr *wsWriter, query, headers map[string][]string) string {
+	return r.registerFull(channel, id, wr, query, headers, "", nil)
+}
+
+// registerFull adds a connection with the upgrade path and reply scheduler.
+func (r *connectionRegistry) registerFull(channel, id string, wr *wsWriter, query, headers map[string][]string, path string, scheduler *replyScheduler) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if id == "" {
 		r.autoID++
 		id = "conn-" + strconv.Itoa(r.autoID)
 	}
-	c := &wsConnection{id: id, channel: channel, writer: wr, query: query, headers: headers}
+	c := &wsConnection{id: id, channel: channel, writer: wr, query: query, headers: headers, path: path, scheduler: scheduler}
 	r.byID[id] = c
 	if r.byChan[channel] == nil {
 		r.byChan[channel] = make(map[string]*wsConnection)
@@ -355,6 +362,16 @@ func newWSProtocolAdapter(keepalive *asyncapi.WSKeepalive) *wsProtocolAdapter {
 	return &wsProtocolAdapter{registry: newConnectionRegistry(), keepalive: keepalive}
 }
 
+// shutdown cancels all pending delayed reply writes on every live connection.
+func (a *wsProtocolAdapter) shutdown() {
+	if a == nil || a.registry == nil {
+		return
+	}
+	for _, ws := range a.registry.allConnections() {
+		ws.scheduler.close()
+	}
+}
+
 // Protocol implements ProtocolAdapter.
 func (a *wsProtocolAdapter) Protocol() string { return asyncapi.ProtocolWS }
 
@@ -376,7 +393,15 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 		settings := resolveWSKeepalive(a.keepalive, mapping.WSKeepalive)
 		effective := settings.deadline()
 		armWSKeepalive(conn, wr, effective, settings.writeExtendsRead)
-		id := a.registry.register(channel, "", wr, r.URL.Query(), lowerHeaderKeys(r.Header))
+		scheduler := newReplyScheduler(maxPendingReplyWrites, func() {
+			wr.writeClose(websocket.CloseTryAgainLater, "reply queue full")
+			wr.close()
+		})
+		defer scheduler.close()
+		connQuery := r.URL.Query()
+		connHeaders := lowerHeaderKeys(r.Header)
+		connPath := r.URL.Path
+		id := a.registry.registerFull(channel, "", wr, connQuery, connHeaders, connPath, scheduler)
 		defer a.registry.unregister(id)
 
 		slog.Debug("WebSocket consumer connected", "connectionId", id, "channel", channel)
@@ -384,8 +409,9 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 		info := ConsumerInfo{
 			ConnectionID: id,
 			Channel:      channel,
-			Query:        r.URL.Query(),
-			Headers:      lowerHeaderKeys(r.Header),
+			Query:        connQuery,
+			Headers:      connHeaders,
+			Path:         connPath,
 			Protocol:     asyncapi.ProtocolWS,
 		}
 		if a.hooks.OnConnect != nil {
@@ -395,17 +421,23 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 			a.hooks.Connect(channel, id, info)
 		}
 
-		resolvedPath := resolvePathPattern(mapping.Path, addressParams(r))
+		pathParams := addressParams(r)
+		resolvedPath := resolvePathPattern(mapping.Path, pathParams)
 		// Receive-operation emission on connect (RS.ASP.7).
 		if mapping.Action == "receive" {
-			out, herr := handler.HandleMessage(r.Context(), InboundMessage{
-				ConnectionID: id,
-				PathParams:   addressParams(r),
-				Protocol:     asyncapi.ProtocolWS,
-				ResolvedPath: resolvedPath,
+			res, herr := handler.HandleMessage(r.Context(), InboundMessage{
+				ConnectionID:      id,
+				PathParams:        pathParams,
+				Protocol:          asyncapi.ProtocolWS,
+				ResolvedPath:      resolvedPath,
+				Intent:            RenderIntentReceiveSnapshot,
+				ConnectionChannel: channel,
+				ConnectionQuery:   connQuery,
+				ConnectionHeaders: connHeaders,
+				ConnectionPath:    connPath,
 			})
-			if herr == nil && out != nil {
-				wr.write(out)
+			if herr == nil && res.Produced {
+				wr.write(res.Payload)
 			}
 		}
 
@@ -428,25 +460,38 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				_ = conn.SetReadDeadline(time.Now().Add(effective))
 			}
 			in := InboundMessage{
-				Payload:      payload,
-				ConnectionID: id,
-				PathParams:   addressParams(r),
-				Protocol:     asyncapi.ProtocolWS,
-				ResolvedPath: resolvedPath,
+				Payload:           payload,
+				ConnectionID:      id,
+				PathParams:        pathParams,
+				Protocol:          asyncapi.ProtocolWS,
+				ResolvedPath:      resolvedPath,
+				ConnectionChannel: channel,
+				ConnectionQuery:   connQuery,
+				ConnectionHeaders: connHeaders,
+				ConnectionPath:    connPath,
 			}
 			if a.hooks.Receive != nil {
 				a.hooks.Receive(channel, in)
 			}
-			out, herr := handler.HandleMessage(r.Context(), in)
+			res, herr := handler.HandleMessage(r.Context(), in)
 			if herr != nil {
-				wr.writeError(herr)
+				errVal := herr
+				if !scheduler.submit(0, func() { wr.writeError(errVal) }) {
+					break
+				}
 				continue
 			}
-			// A send with no reply messages back an ack frame (RS.ASP.9).
-			if out == nil {
-				out = []byte("{}")
+			if !res.Produced {
+				// A send with no reply messages back an ack frame (RS.ASP.9).
+				if !scheduler.submit(0, func() { wr.write([]byte("{}")) }) {
+					break
+				}
+				continue
 			}
-			wr.write(out)
+			replyPayload := res.Payload
+			if !scheduler.submit(res.DelayMs, func() { wr.write(replyPayload) }) {
+				break
+			}
 		}
 
 		if a.hooks.OnDisconnect != nil {

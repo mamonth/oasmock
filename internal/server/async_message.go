@@ -13,18 +13,20 @@ import (
 // asyncMessageHandler returns a MessageHandler that renders an AsyncAPI route's
 // message examples through the shared selection pipeline (design D5).
 func (s *Server) asyncMessageHandler(mapping *RouteMapping) MessageHandler {
-	return MessageHandlerFunc(func(ctx context.Context, in InboundMessage) ([]byte, error) {
-		count, body, err := s.renderAsyncMessage(mapping, in)
+	return MessageHandlerFunc(func(ctx context.Context, in InboundMessage) (ReplyResult, error) {
+		res, err := s.engine.renderAsyncReply(mapping, in)
 		if err != nil {
-			return nil, err
+			return ReplyResult{}, err
 		}
-		if count == 0 {
+		if !res.Produced {
 			// No message/reply produced (e.g. send with no reply): nil body.
 			s.recordAsyncExchange(in, mapping.Path, http.StatusOK, nil)
-			return nil, nil
+			return res, nil
 		}
-		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, body)
-		return body, nil
+		// History records the inbound exchange immediately, before any reply
+		// delay/transport write, using the recording-time snapshot (design D8).
+		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, res.Payload)
+		return res, nil
 	})
 }
 

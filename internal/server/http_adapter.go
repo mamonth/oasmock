@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mamonth/oasmock/internal/asyncapi"
 )
@@ -23,37 +25,91 @@ func (a *httpProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHand
 			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
 			return
 		}
-
-		headers := make(map[string]string)
-		for k := range r.Header {
-			value := r.Header.Get(k)
-			if value != "" {
-				headers[strings.ToLower(k)] = value
-			}
-		}
-
-		out, err := handler.HandleMessage(r.Context(), InboundMessage{
-			Payload:      body,
-			Headers:      headers,
-			PathParams:   addressParams(r),
-			Protocol:     asyncapi.ProtocolHTTP,
-			ResolvedPath: r.URL.Path,
-		})
+		res, err := handler.HandleMessage(r.Context(), inboundFromHTTP(r, body))
 		if err != nil {
 			writeJSONErrorf(w, http.StatusInternalServerError, "failed to render message: %v", err)
 			return
 		}
+		if !waitReplyDelay(r.Context(), res.DelayMs) {
+			return
+		}
+		writeHTTPReply(w, res)
+	}
+}
 
+// inboundFromHTTP builds the request-populated InboundMessage for an AsyncAPI
+// HTTP channel (query, cookies, headers, path params, body).
+func inboundFromHTTP(r *http.Request, body []byte) InboundMessage {
+	headers := make(map[string]string)
+	for k := range r.Header {
+		value := r.Header.Get(k)
+		if value != "" {
+			headers[strings.ToLower(k)] = value
+		}
+	}
+	query := make(map[string][]string, len(r.URL.Query()))
+	for k, v := range r.URL.Query() {
+		query[k] = v
+	}
+	cookies := make(map[string]string)
+	for _, c := range r.Cookies() {
+		cookies[c.Name] = c.Value
+	}
+	return InboundMessage{
+		Payload:      body,
+		Headers:      headers,
+		PathParams:   addressParams(r),
+		QueryParams:  query,
+		Cookies:      cookies,
+		Protocol:     asyncapi.ProtocolHTTP,
+		ResolvedPath: r.URL.Path,
+	}
+}
+
+// waitReplyDelay waits for the reply delay while honoring request-context
+// cancellation. It reports whether the response may be written.
+func waitReplyDelay(ctx context.Context, delayMs int) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if delayMs <= 0 {
+		return true
+	}
+	timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+// writeHTTPReply writes the rendered reply result, applying dynamic headers
+// (user Content-Type wins over the default), status, and payload.
+func writeHTTPReply(w http.ResponseWriter, res ReplyResult) {
+	contentTypeSet := false
+	for k, v := range res.Headers {
+		if strings.EqualFold(k, "Content-Type") {
+			contentTypeSet = true
+		}
+		w.Header().Set(k, v)
+	}
+	if !contentTypeSet {
 		w.Header().Set("Content-Type", "application/json")
-		if out == nil {
-			// AsyncAPI http send with no reply message (RS.ASP.10).
-			w.WriteHeader(http.StatusOK)
-			return
-		}
+	}
+	if !res.Produced {
+		// AsyncAPI http send with no reply message (RS.ASP.10).
 		w.WriteHeader(http.StatusOK)
-		if _, werr := w.Write(out); werr != nil {
-			// Best effort; connection may be gone.
-			return
-		}
+		return
+	}
+	status := res.StatusCode
+	if status <= 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if len(res.Payload) > 0 {
+		// Best effort; connection may be gone.
+		_, _ = w.Write(res.Payload)
 	}
 }

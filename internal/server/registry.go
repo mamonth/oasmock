@@ -18,11 +18,70 @@ type dynamicExample struct {
 	addedAt    time.Time
 	ttl        int
 	once       bool
+	delay      int
 	conditions map[string]any
 	response   struct {
 		code    int
 		headers map[string]string
 		body    any
+	}
+}
+
+// copyDynamicExample returns a deep-enough copy for a selected example so
+// rendering and concurrent delete/append/reallocation never share reference
+// maps or slices with the stored registry entry (design D3/D10).
+func copyDynamicExample(ex dynamicExample) dynamicExample {
+	out := ex
+	out.conditions = cloneJSONMap(ex.conditions)
+	out.response.headers = cloneStringMap(ex.response.headers)
+	out.response.body = cloneJSONValue(ex.response.body)
+	return out
+}
+
+// cloneStringMap copies a header map.
+func cloneStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// cloneJSONMap copies a map[string]any used for conditions.
+func cloneJSONMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneJSONValue(v)
+	}
+	return out
+}
+
+// cloneJSONValue copies nested JSON-like maps and slices while preserving
+// scalar types.
+func cloneJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneJSONValue(item)
+		}
+		return out
+	case map[string]string:
+		return cloneStringMap(x)
+	case []string:
+		out := make([]string, len(x))
+		copy(out, x)
+		return out
+	default:
+		return v
 	}
 }
 
@@ -59,16 +118,29 @@ func newExampleRegistry(verbose bool) *exampleRegistry {
 
 // markOnceUsed marks an example as used (for x-mock-once).
 func (r *exampleRegistry) markOnceUsed(id string) {
-	r.onceMu.Lock()
-	defer r.onceMu.Unlock()
+	r.dyMu.Lock()
+	defer r.dyMu.Unlock()
 	r.onceExamples[id] = true
 }
 
 // isOnceUsed checks if an example has been used.
 func (r *exampleRegistry) isOnceUsed(id string) bool {
-	r.onceMu.RLock()
-	defer r.onceMu.RUnlock()
+	r.dyMu.RLock()
+	defer r.dyMu.RUnlock()
 	return r.onceExamples[id]
+}
+
+// consumeOnce atomically checks and marks an example as used, returning true
+// only for the single goroutine that won the check-and-mark. It is the atomic
+// one-shot primitive used by static reply selection (RS.MAPI.60, RS.ATM.21).
+func (r *exampleRegistry) consumeOnce(id string) bool {
+	r.dyMu.Lock()
+	defer r.dyMu.Unlock()
+	if r.onceExamples[id] {
+		return false
+	}
+	r.onceExamples[id] = true
+	return true
 }
 
 // addDynamic stores a management-injected dynamic example under a route key.
@@ -85,13 +157,11 @@ func (r *exampleRegistry) removeDynamic(id string) bool {
 	defer r.dyMu.Unlock()
 	removed := false
 	for key, examples := range r.dynamicExamples {
-		kept := examples[:0]
+		kept := make([]dynamicExample, 0, len(examples))
 		for _, ex := range examples {
 			if ex.onceID == id {
 				removed = true
-				r.onceMu.Lock()
 				delete(r.onceExamples, id)
-				r.onceMu.Unlock()
 				continue
 			}
 			kept = append(kept, ex)
@@ -107,26 +177,42 @@ func (r *exampleRegistry) removeDynamic(id string) bool {
 
 // selectDynamic returns the first dynamic example matching a route key that is
 // not once-used, not expired and whose conditions evaluate, along with its
-// index key. It returns nil when none matches.
+// index key. Selection and one-shot consumption happen in one critical section
+// (design D3). It returns nil when none matches.
 func (r *exampleRegistry) selectDynamic(key string, eval runtime.Evaluator) (*dynamicExample, string) {
-	if r.verbose {
-		slog.Debug("selectDynamicExample", "key", key, "numExamples", len(r.dynamicExamples[key]))
-	}
-	r.dyMu.RLock()
+	return r.selectDynamicFiltered(key, eval, false)
+}
+
+// selectUnconditionedDynamic selects only dynamic examples with no conditions;
+// WS receive connect snapshots use it so conditioned reply examples do not
+// override the snapshot while unconditional examples retain the legacy
+// override (RS.MAPI.53, RS.ASP.19).
+func (r *exampleRegistry) selectUnconditionedDynamic(key string, eval runtime.Evaluator) (*dynamicExample, string) {
+	return r.selectDynamicFiltered(key, eval, true)
+}
+
+// selectDynamicFiltered is the single selection+consume critical section for
+// dynamic examples.
+func (r *exampleRegistry) selectDynamicFiltered(key string, eval runtime.Evaluator, requireUnconditioned bool) (*dynamicExample, string) {
+	r.dyMu.Lock()
+	defer r.dyMu.Unlock()
 	examples := r.dynamicExamples[key]
-	r.dyMu.RUnlock()
-	for idx, ex := range examples {
-		if !r.exampleEligible(ex, eval) {
+	if r.verbose {
+		slog.Debug("selectDynamicExample", "key", key, "numExamples", len(examples))
+	}
+	for idx := range examples {
+		ex := examples[idx]
+		if !r.exampleEligibleLocked(ex, eval, requireUnconditioned) {
 			continue
 		}
-		// Matched
 		if ex.once {
-			r.markOnceUsed(ex.onceID)
+			r.onceExamples[ex.onceID] = true
 		}
 		if r.verbose {
 			slog.Debug("selectDynamicExample: returning matched example", "idx", idx)
 		}
-		return &ex, fmt.Sprintf("dynamic:%d", idx)
+		safe := copyDynamicExample(ex)
+		return &safe, fmt.Sprintf("dynamic:%d", idx)
 	}
 	if r.verbose {
 		slog.Debug("selectDynamicExample: no matching examples found", "key", key)
@@ -134,10 +220,12 @@ func (r *exampleRegistry) selectDynamic(key string, eval runtime.Evaluator) (*dy
 	return nil, ""
 }
 
-// exampleEligible reports whether a dynamic example is selectable: it is not
-// once-used or expired, and its conditions evaluate true (or it has none).
-func (r *exampleRegistry) exampleEligible(ex dynamicExample, eval runtime.Evaluator) bool {
-	if ex.once && r.isOnceUsed(ex.onceID) {
+// exampleEligibleLocked reports whether a dynamic example is selectable while
+// the registry lock is held: it is not once-used or expired, and its conditions
+// evaluate true (or it has none). A conditioned example is skipped when
+// requireUnconditioned is set.
+func (r *exampleRegistry) exampleEligibleLocked(ex dynamicExample, eval runtime.Evaluator, requireUnconditioned bool) bool {
+	if ex.once && r.onceExamples[ex.onceID] {
 		return false
 	}
 	if isExpired(ex) {
@@ -145,6 +233,9 @@ func (r *exampleRegistry) exampleEligible(ex dynamicExample, eval runtime.Evalua
 	}
 	if len(ex.conditions) == 0 {
 		return true
+	}
+	if requireUnconditioned {
+		return false
 	}
 	matched, err := extensions.EvaluateParamsMatch(extensions.ParamsMatch(ex.conditions), eval, r.verbose)
 	return err == nil && matched
@@ -162,9 +253,7 @@ func (r *exampleRegistry) sweepExpired() {
 				kept = append(kept, ex)
 				continue
 			}
-			r.onceMu.Lock()
 			delete(r.onceExamples, ex.onceID)
-			r.onceMu.Unlock()
 			if r.verbose {
 				slog.Debug("Removed expired dynamic example", "key", key, "idx", idx, "ttl", ex.ttl)
 			}
