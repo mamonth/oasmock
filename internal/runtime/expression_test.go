@@ -132,7 +132,7 @@ Given an evaluator with request, state, and environment sources
 When Evaluate is called with expression containing variables and modifiers
 Then it returns evaluated result or error for invalid expressions
 
-Related spec scenarios: RS.MSC.13, RS.MSC.14, RS.MSC.15, RS.MSC.16, RS.MSC.17, RS.MSC.18, RS.MSC.19, RS.EXT.14, RS.EXT.15
+Related spec scenarios: RS.MSC.13, RS.MSC.14, RS.MSC.15, RS.MSC.16, RS.MSC.17, RS.MSC.18, RS.MSC.19, RS.EXT.14, RS.EXT.15, RS.EXT.16
 */
 func TestEvaluator(t *testing.T) {
 	t.Parallel()
@@ -186,6 +186,10 @@ func TestEvaluator(t *testing.T) {
 		{"{$request.path.missing|default:unknown}", "unknown", false},
 		{"{$state.user.profile.name|default:anonymous}", "Bob", false}, // value exists, default ignored
 		{"{$state.user.profile|getByPath:name}", "Bob", false},
+		// A value-independent modifier still works on a missing base.
+		{"{$state.someObject|toJWT}", "[JWT stub]", false},
+		// A present base with an absent sub-path is still an error.
+		{"{$state.user.profile|getByPath:missing}", nil, true},
 		// Errors
 		{"invalid", nil, true},
 		{"{$missing.source}", nil, true},

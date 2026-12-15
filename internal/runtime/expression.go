@@ -361,12 +361,16 @@ func (e *evaluator) evaluate(expr string, depth int) (any, error) {
 	return value, nil
 }
 
-// missingValue applies the not-found behavior: a default modifier wins, and
-// otherwise the result is nil (not an error) so the request is not failed, even
-// when another modifier is present.
+// missingValue applies the not-found behavior: a default modifier wins, any
+// other modifier is applied to nil (so value-independent modifiers such as
+// toJWT still work, and getByPath resolves to nil), and otherwise the result is
+// nil (not an error) so the request is not failed.
 func (e *evaluator) missingValue(modifier string) (any, error) {
 	if strings.HasPrefix(modifier, "default:") {
 		return strings.TrimPrefix(modifier, "default:"), nil
+	}
+	if modifier != "" {
+		return e.applyModifier(nil, modifier)
 	}
 	return nil, nil
 }
@@ -446,6 +450,11 @@ func (e *evaluator) applyModifier(value any, modifier string) (any, error) {
 			// If we reach here, value exists, so return it
 			return value, nil
 		case "getByPath":
+			// A missing base cannot be navigated; resolve to nil rather than
+			// failing the request (RS.MSC.62).
+			if value == nil {
+				return nil, nil
+			}
 			// value should be an object (map), arg is a dot-separated path
 			pathParts := splitEscapedPath(arg)
 			if len(pathParts) == 0 {

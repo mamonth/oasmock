@@ -190,7 +190,8 @@ object. The order is fixed because Go maps do not preserve document order.
 
 Nested expressions resolve before lookup, so a value can be read by a
 runtime-derived key. A substituted value is escaped to stay a single path
-segment, and a missing path evaluates to `null` (never a request error):
+segment, and a missing path evaluates to `null` (or a modifier-provided value)
+and never fails the request:
 
 ```yaml
 value:

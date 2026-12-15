@@ -21,7 +21,8 @@ to `null` without raising a request error.
 
 - **WHEN** the nested expression resolves to nothing, or the resulting path is
   absent
-- **THEN** the expression evaluates to `null` and the request is not failed
+- **THEN** the expression evaluates to `null` (or a value supplied by a
+  modifier) and the request is not failed
 
 ### Requirement: Atomic state operators
 
