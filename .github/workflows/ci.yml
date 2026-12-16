@@ -26,22 +26,33 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-      
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - name: Install dependencies
         run: go mod tidy
-      
+
+      - name: Run script unit tests
+        run: make test-scripts
+
+      - name: Check Gherkin test headers
+        run: make test-headers
+
       - name: Run unit tests with coverage
         run: make coverage-unit
-      
+
+      - name: Run server lifecycle race test
+        run: make test-race
+
       - name: Run linter
         uses: golangci/golangci-lint-action@v7
         with:
           # Pinned to a v2 release matching the .golangci.yml schema in use.
           version: v2.13.2
           args: --timeout 5m
-
-      - name: Check Gherkin test headers
-        run: python3 scripts/check_test_headers.py
   
   spec-coverage:
     name: Spec Coverage Check
@@ -57,15 +68,10 @@ jobs:
           python-version: '3.x'
       
       - name: Check spec coverage
-        run: |
-          python3 scripts/analyze_scenario_coverage.py --detailed --output coverage_report.md
-          COVERAGE=$(python3 scripts/analyze_scenario_coverage.py --coverage-only)
-          if (( $(echo "$COVERAGE < 0.999" | bc -l) )); then
-            echo "ERROR: Spec coverage ${COVERAGE} is below required 100%"
-            exit 1
-          fi
-      
+        run: python3 scripts/analyze_scenario_coverage.py --detailed --output coverage_report.md
+
       - name: Upload coverage report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: spec-coverage-report

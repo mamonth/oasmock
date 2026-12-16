@@ -82,7 +82,8 @@ Verify that an implementation matches the change artifacts (specs, tasks, design
        - Recommendation: "Review <file>:<lines> against requirement X"
 
    **Scenario Coverage**:
-   - For each scenario in delta specs (marked with "#### Scenario:"):
+   - Run `make test-headers` and `make spec-coverage` (shared logic in `scripts/spec_audit.py`) to confirm active scenario codes, Gherkin headers, and 100% scenario coverage
+   - For each scenario in delta specs (marked with `#### Scenario:`):
      - Check if conditions are handled in code
      - Check if tests exist covering the scenario
      - If scenario appears uncovered:

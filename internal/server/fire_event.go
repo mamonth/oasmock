@@ -65,7 +65,7 @@ func (s *Server) dispatchFireEvent(w http.ResponseWriter, req fireEventRequest) 
 	// management endpoint has no schema context of its own, so schema-local
 	// fires only reach empty-prefix subscriptions (use global: true for
 	// prefixed channels).
-	s.eventDriver.fire(req.Name, req.Payload, "", req.Global, triggerDelay(req.Delay))
+	s.eventDriver.fireManagement(req.Name, req.Payload, "", req.Global, req.Delay)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"name":    req.Name,

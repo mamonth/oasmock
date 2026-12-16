@@ -4,31 +4,37 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"time"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 )
 
+const managementAPIPathPrefix = "/_mock"
+
+func isManagementAPIPath(path string) bool {
+	return path == managementAPIPathPrefix ||
+		strings.HasPrefix(path, managementAPIPathPrefix+"/")
+}
+
+func methodNotAllowedHandler(w http.ResponseWriter, r *http.Request) {
+	if isManagementAPIPath(r.URL.Path) {
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
+	http.NotFound(w, r)
+}
+
 func (s *Server) setupRouter() {
 	r := chi.NewRouter()
+	r.MethodNotAllowed(methodNotAllowedHandler)
 
 	// Basic middleware
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
-
-	// Request delay middleware
-	if s.config.Delay > 0 {
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				time.Sleep(s.config.Delay)
-				next.ServeHTTP(w, r)
-			})
-		})
-	}
 
 	// CORS middleware
 	if s.config.EnableCORS {

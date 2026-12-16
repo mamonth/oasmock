@@ -17,7 +17,7 @@ oasmock [options]
 | `--from`           | string    | `src/openapi.yaml` | Source OpenAPI or AsyncAPI schema (autodetected by root key). Can be specified multiple times.                  |
 | `--prefix`         | string    | `''`               | URI prefix for the schema. Can be specified for each `--from` parameter. |
 | `--port`           | number    | `19191`            | Port to listen on. Use `0` to bind an OS-assigned (ephemeral) port; the actual bound port is logged under `port=` after startup. |
-| `--delay`          | number    | `100`              | Delay between request and response in milliseconds.                      |
+| `--delay`          | number    | `0`                | Global base delay in ms for mocked responses/pushes (local example delay overrides; management endpoints excluded). |
 | `--verbose`        | boolean   | `false`            | Enable verbose logging.                                                  |
 | `--nocors`         | boolean   | `false`            | Disable automatic CORS compliance.                                       |
 | `--no-control-api` | boolean   | `false`            | Disable management HTTP API served at _mock/                             |
@@ -67,7 +67,7 @@ The CLI can read configuration from a `.oasmock.yaml` file in the current workin
 |-------------------|---------------------|--------------------------------------------------------------------------|
 | `schemas`         | list                | Multiple schemas (OpenAPI or AsyncAPI — autodetected), each either a string (path) or object with `src` and optional `prefix`. |
 | `port`            | number              | Port to listen on.                                                       |
-| `delay`           | number              | Delay between request and response in milliseconds.                      |
+| `delay`           | number              | Global base delay in ms for mocked responses/pushes (management excluded). |
 | `verbose`         | boolean             | Enable verbose logging.                                                  |
 | `nocors`          | boolean             | Disable automatic CORS compliance.                                       |
 | `history_size`    | number              | Maximum number of requests to keep in history.                           |

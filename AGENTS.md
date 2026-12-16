@@ -27,23 +27,22 @@
 
 ## Quality Assurance Guidelines
 - All tests MUST follow common development guidelines
-- All test functions MUST contain multiline (/**/) comment before function declaration with:
-  - Gherkin notation of test case
-  - List of related requirement scenario codes from openspec/specs at separate line
+- Traceability and header rules are defined in [project standards](docs/project.md#testing-standarts): every `func Test*`/`func Benchmark*` under `internal/`, `cmd/`, `test/` needs an adjacent block-comment header (`/* ... */` or `/** ... */`, leading `*` decoration accepted) with exactly one `Scenario:`, `When`/`Then` steps (`Given` optional), and a `Related spec scenarios:` line naming active scenario codes from `openspec/specs` or active `openspec/changes/**/spec.md` (never archived-only/unknown codes). Benchmarks follow header rules but never count as coverage; helper-only files need no headers.
 
-    example: 
+    example:
     ```
     /*
     Scenario: Adding records to ring buffer and retrieving all
     Given a ring buffer with capacity 3
     When records are added up to and beyond capacity
     Then GetAll returns correct records, oldest records are overwritten on overflow
-    
+
     Related spec scenarios: RS.CLI.2, RS.CLI.3
     */
     ```
 - Use parameterized tests when the all test’s steps (AAA) are identical across all cases, and only the input and expected output differ. Otherwise, write separate tests.
 - Unit tests and integration tests placement and conventions are defined in [project standards](docs/project.md#testing-standarts)
+- Quality gates after test/spec changes: `make test-headers`, `make spec-coverage`, `make test-scripts` (shared logic in `scripts/spec_audit.py`, also runnable via `python3 scripts/spec_audit.py`)
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence

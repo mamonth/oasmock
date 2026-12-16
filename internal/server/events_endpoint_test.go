@@ -124,7 +124,7 @@ Given a server with the canonical events endpoint
 When a fire request is posted to the removed /_mock/events/fire path
 Then the server responds with HTTP 404 (the legacy alias is gone)
 
-Related spec scenarios: RS.MAPI.22, RS.MAPI.32
+Related spec scenarios: RS.MAPI.92
 */
 func TestEventsEndpoint_LegacyAliasGone(t *testing.T) {
 	t.Parallel()

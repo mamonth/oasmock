@@ -85,10 +85,13 @@ flowchart TD
 
 **Steps:**
 1. Checkout code
-2. Set up Go 1.23
+2. Set up Go 1.23 and Python 3.x
 3. Install dependencies (`go mod tidy`)
-4. Run unit tests with coverage check (`make coverage-unit`)
-5. Run linter (`golangci-lint`)
+4. Run Python script unit tests (`make test-scripts`)
+5. Validate Gherkin test headers and Related spec metadata (`make test-headers`)
+6. Run unit tests with coverage check (`make coverage-unit`)
+7. Run server lifecycle race regression test (`make test-race`)
+8. Run linter (`golangci-lint`)
 
 **Coverage Requirement:** Minimum 70% code coverage (current baseline)
 
@@ -100,11 +103,12 @@ flowchart TD
 
 **Steps:**
 1. Checkout code with full history (for spec analysis)
-2. Set up Python
-3. Run spec coverage analysis (`scripts/analyze_scenario_coverage.py`)
-4. Upload coverage report as artifact
+2. Set up Python 3.x
+3. Run spec coverage analysis (`python3 scripts/analyze_scenario_coverage.py --detailed --output coverage_report.md`)
+4. Upload coverage report as artifact (`if: always()` so failures still publish the report)
 
-**Coverage Requirement:** 100% scenario coverage (0.999 threshold)
+**Coverage Requirement:** 100% scenario coverage, enforced by the script's default
+`--min-coverage 100.0` together with spec/header/related integrity errors
 
 ### 3. Spec Validation
 
@@ -299,7 +303,10 @@ The pipeline uses these Makefile targets:
 
 | Target | Description | Used By |
 |--------|-------------|---------|
+| `test-scripts` | Run Python unit tests for scripts | `unit-tests` job |
+| `test-headers` | Validate Gherkin headers and Related spec metadata | `unit-tests` job |
 | `coverage-unit` | Run unit tests with coverage check | `unit-tests` job |
+| `test-race` | Run server lifecycle race regression test with `-race` | `unit-tests` job |
 | `spec-coverage` | Check requirement scenario coverage | `spec-coverage` job (via script) |
 | `build-cross` | Cross-compile for all platforms | Not used directly (CI does cross-compile) |
 | `test-integration` | Run integration tests | `integration-tests` job |
@@ -309,13 +316,15 @@ The pipeline uses these Makefile targets:
 
 1. **Unit Test Coverage**: Must meet or exceed 70% (baseline)
 2. **Spec Coverage**: Must be 100% (all requirement scenarios covered)
-3. **Spec Validation**: OpenAPI/AsyncAPI specs must lint clean and the generated control schema must be current
-4. **Linting**: Must pass `golangci-lint` checks
-5. **Integration Tests**: All integration tests must pass
-6. **Binary Compatibility**: Binaries must pass integration tests
-7. **Docker Image Build**: The Docker image must build and the packaged binary must start (PR check)
-8. **Docker Image Smoke Test**: The release image must start and serve the control API before it is pushed to Docker Hub
-9. **Prepare Before Publish**: npm and Docker publishing run only after every preparation job has succeeded
+3. **Test Headers & Spec Integrity**: Every `Test*`/`Benchmark*` header must carry valid Gherkin/Related metadata, and specs must have no integrity errors (`make test-headers`, `make spec-coverage`)
+4. **Script Unit Tests**: Python audit scripts must pass their unit tests (`make test-scripts`)
+5. **Spec Validation**: OpenAPI/AsyncAPI specs must lint clean and the generated control schema must be current
+6. **Linting**: Must pass `golangci-lint` checks
+7. **Integration Tests**: All integration tests must pass
+8. **Binary Compatibility**: Binaries must pass integration tests
+9. **Docker Image Build**: The Docker image must build and the packaged binary must start (PR check)
+10. **Docker Image Smoke Test**: The release image must start and serve the control API before it is pushed to Docker Hub
+11. **Prepare Before Publish**: npm and Docker publishing run only after every preparation job has succeeded
 
 ## Failure Handling
 
@@ -342,7 +351,7 @@ To add support for a new platform (e.g., ARM64):
 
 ### Changing Coverage Thresholds
 - Unit test coverage: Update `scripts/check-coverage.sh` call in `unit-tests` job
-- Spec coverage: Update threshold in `spec-coverage` job (currently 0.999)
+- Spec coverage: Pass a different `--min-coverage` value to `scripts/analyze_scenario_coverage.py` in the `spec-coverage` job (default is 100.0)
 
 ### Debugging
 - Artifacts are retained for 7 days
@@ -357,5 +366,8 @@ To add support for a new platform (e.g., ARM64):
 - `Dockerfile` - Container image packaging
 - `.dockerignore` - Docker build context exclusions
 - `scripts/check-coverage.sh` - Coverage check script
+- `scripts/spec_audit.py` - Shared spec/test header audit library and CLI
+- `scripts/check_test_headers.py` - Gherkin header and Related spec metadata validation
 - `scripts/analyze_scenario_coverage.py` - Spec coverage analysis
+- `scripts/test_spec_audit.py` - Python unit tests for the audit scripts
 - `test/_shared/binhelper/` - Binary helper for integration tests

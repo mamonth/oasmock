@@ -11,6 +11,10 @@ The mock server SHALL provide an HTTP API for runtime management under the `/_mo
 - **WHEN** the mock server is running
 - **THEN** endpoints `/_mock/examples` and `/_mock/requests` are accessible
 
+#### Scenario RS.MAPI.92: Removed legacy management aliases return 404
+- **WHEN** a request is sent to a removed legacy management path such as `/_mock/ws/*` or `/_mock/events/fire`
+- **THEN** the server responds with HTTP 404
+
 ### Requirement: Add example endpoint
 The mock server SHALL provide `POST /_mock/examples` to add a custom mock example.
 
@@ -168,14 +172,14 @@ The management API SHALL expose `POST /_mock/events` to fire a named event ad-ho
 - **THEN** the example is registered as a dynamic reply, not a live event subscription, and is selected on matching inbound messages/requests by the shared reply pipeline (not rejected or silently ignored)
 
 ### Requirement: Strict example target validation
-`POST /_mock/examples` SHALL validate target and trigger, returning HTTP 400 for violations. OpenAPI requires `path`; AsyncAPI requires `channel` (optional `protocol`); `interval`/`delay` are AsyncAPI-only. Condition operand form is not a validation error; invalid trigger combinations, HTTP connection contexts, out-of-range `response.code` (100..599), templated `{$event.name}` identities, invalid intervals/delays, and `match` are rejected; `response.code` is required.
+`POST /_mock/examples` SHALL validate target and trigger, returning HTTP 400 for violations. OpenAPI requires `path`; AsyncAPI requires `channel` (optional `protocol`); `interval` is AsyncAPI-only while `delay` is valid for both sync and async targets. Condition operand form is not a validation error; invalid trigger combinations, HTTP connection contexts, out-of-range `response.code` (100..599 on AsyncAPI), templated `{$event.name}` identities, invalid intervals/delays/drops, and `match` are rejected; `response.code` is required.
 
 #### Scenario RS.MAPI.27: Mixing sync and async targeting
 - **WHEN** a POST request includes both `path` and `channel`
 - **THEN** the server responds with HTTP 400
 
 #### Scenario RS.MAPI.28: match or interval on an OpenAPI target
-- **WHEN** a POST request includes `path` with `interval` (or `delay`) but no AsyncAPI target
+- **WHEN** a POST request includes `path` with `interval` (not `delay`) but no AsyncAPI target
 - **THEN** the server responds with HTTP 400
 
 #### Scenario RS.MAPI.29: Dual or invalid triggers
@@ -206,8 +210,8 @@ The management API SHALL expose `POST /_mock/events` to fire a named event ad-ho
 - **WHEN** a POST request targets an HTTP AsyncAPI channel and any condition references `{$connection.*}` (alone, with event conditions, or with reply conditions)
 - **THEN** the server responds with HTTP 400 and registers nothing (HTTP has no persistent connection context)
 
-#### Scenario RS.MAPI.82: Invalid reply delay rejected
-- **WHEN** a POST request declares a negative, fractional, or greater-than-24h `delay` (or a spec declares an equivalent `x-mock-delay` on a reply example)
+#### Scenario RS.MAPI.82: Invalid delay rejected
+- **WHEN** a POST request declares a negative, fractional, unparseable, or greater-than-24h `delay` (number or duration string), or a spec declares an equivalent invalid `x-mock-delay`
 - **THEN** the server rejects the request/spec with a clear error instead of overflowing or queuing an unbounded timer
 
 #### Scenario RS.MAPI.84: Templated event identity rejected
@@ -217,6 +221,18 @@ The management API SHALL expose `POST /_mock/events` to fire a named event ad-ho
 #### Scenario RS.MAPI.85: Unclosed template text is literal for classification
 - **WHEN** a POST request includes an AsyncAPI target and a literal condition map whose only template-like text is unclosed, e.g. `{"kind":"echo {$message.payload.kind"}`
 - **THEN** the server treats it as literal-only, responds with HTTP 400, and registers nothing instead of classifying it as a reply
+
+#### Scenario RS.MAPI.86: Delay is accepted on an OpenAPI sync target
+- **WHEN** a POST request targets an OpenAPI path and includes a valid top-level `delay`
+- **THEN** the server registers the dynamic example and applies that delay to matching HTTP responses
+
+#### Scenario RS.MAPI.87: Duration string and drop validation
+- **WHEN** a POST request includes `delay` as a duration string such as `"1500ms"`/`"2s"` (rounded to whole ms) or includes top-level `drop` equal to `reset`/`close`
+- **THEN** the server accepts valid values and rejects unknown `drop` values or invalid duration strings with HTTP 400
+
+#### Scenario RS.MAPI.88: Drop on an emission target rejected
+- **WHEN** a POST request combines `drop` with an event-driven or periodic AsyncAPI example
+- **THEN** the server responds with HTTP 400 and registers nothing
 
 ### Requirement: Removing a dynamic example
 The mock server SHALL provide `DELETE /_mock/examples/{exampleId}` to remove a dynamically added example and cancel any recurring delivery registered under that example ID.
@@ -433,3 +449,21 @@ Request history SHALL remain inbound-oriented: an AsyncAPI exchange record is cr
 #### Scenario RS.MAPI.79: History records inbound request during reply delay
 - **WHEN** a matching AsyncAPI reply has a `delay` and the incoming request has been processed
 - **THEN** `GET /_mock/requests` already contains the inbound exchange record while the delayed reply is still pending, and after cancellation or connection close the history record is not rewritten or duplicated
+
+### Requirement: Request history delay and dropped response
+Request history items SHALL include the effective delay in milliseconds when a delay was applied, and a dropped exchange SHALL record `responseCode: 0` because no response was written. History SHALL NOT add `durationMs`, `responseWritten`, or `drop` fields, and request-stream changes remain out of scope.
+
+#### Scenario RS.MAPI.89: History records effective delay
+- **WHEN** a mocked response or push is delivered with an effective delay greater than zero
+- **THEN** the recorded history item exposes that delay in milliseconds
+
+#### Scenario RS.MAPI.90: Dropped exchange records zero response code
+- **WHEN** a matched HTTP, WS, SignalR, or RPC example drops the transport instead of writing a response
+- **THEN** the history item records `responseCode: 0` and exposes no written response body/status
+
+### Requirement: Synchronous management endpoints ignore global delay
+Management endpoints SHALL never inherit the server-wide `--delay` setting. Requests to synchronous `/_mock/*` endpoints SHALL complete without adding the global delay.
+
+#### Scenario RS.MAPI.91: Management request not delayed by global delay
+- **WHEN** the server runs with a non-zero `--delay` and a client calls `GET /_mock/requests` or `POST /_mock/examples`
+- **THEN** the management response is returned without waiting for the global delay

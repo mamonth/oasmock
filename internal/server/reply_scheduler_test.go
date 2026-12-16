@@ -170,3 +170,46 @@ func TestRegistry_ExpiredIneligibleAndConcurrentMutations(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+/*
+Scenario: Reply scheduler runs delayed drop actions in match order and cancels them
+Given a scheduler with a delayed action followed by a write
+When the scheduler executes or closes before the delay
+Then the action is ordered with writes and cancelled on close
+
+Related spec scenarios: RS.ASP.28
+*/
+func TestReplyScheduler_SubmitActionOrderedAndCancelled(t *testing.T) {
+	t.Parallel()
+
+	s := newReplyScheduler(8, nil)
+	var mu sync.Mutex
+	var order []int
+	s.submitAction(60, func() {
+		mu.Lock()
+		order = append(order, 1)
+		mu.Unlock()
+	})
+	s.submit(0, func() {
+		mu.Lock()
+		order = append(order, 2)
+		mu.Unlock()
+	})
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(order) == 2
+	}, time.Second, 5*time.Millisecond)
+	mu.Lock()
+	assert.Equal(t, []int{1, 2}, order)
+	mu.Unlock()
+	s.close()
+
+	var cancelled atomic.Bool
+	cancelledScheduler := newReplyScheduler(8, nil)
+	cancelledScheduler.submitAction(150, func() { cancelled.Store(true) })
+	time.Sleep(20 * time.Millisecond)
+	cancelledScheduler.close()
+	time.Sleep(180 * time.Millisecond)
+	assert.False(t, cancelled.Load())
+}

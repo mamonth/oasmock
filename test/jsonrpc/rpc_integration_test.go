@@ -89,20 +89,13 @@ func TestRpcBatchMixed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, results, 2)
 
-	var foundSuccess, foundError bool
-	for _, r := range results {
-		if r["id"] == float64(1) {
-			foundSuccess = true
-			assert.NotNil(t, r["result"])
-		}
-		if r["id"] == float64(2) {
-			foundError = true
-			assert.NotNil(t, r["error"])
-			assert.Equal(t, float64(-32601), r["error"].(map[string]interface{})["code"])
-		}
-	}
-	assert.True(t, foundSuccess)
-	assert.True(t, foundError)
+	assert.Equal(t, float64(1), results[0]["id"], "valid call result must occupy its request position")
+	assert.NotNil(t, results[0]["result"])
+	assert.Nil(t, results[0]["error"])
+	assert.Equal(t, float64(2), results[1]["id"], "unknown call error must occupy its request position")
+	assert.Nil(t, results[1]["result"])
+	require.NotNil(t, results[1]["error"])
+	assert.Equal(t, float64(-32601), results[1]["error"].(map[string]interface{})["code"])
 
 	select {
 	case err := <-errCh:

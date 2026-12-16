@@ -51,25 +51,27 @@ func TestValueInterval(t *testing.T) {
 Scenario: Extracting the x-mock-delay timing extension
 Given a message example declaring x-mock-delay as a millisecond count
 When the delay is extracted
-Then it resolves to the declared value (defaulting to zero when absent)
+Then it resolves to the declared value (defaulting to zero when absent) and
+invalid declared values report an error while remaining present
 
-Related spec scenarios: RS.EXT.23
+Related spec scenarios: RS.EXT.23, RS.EXT.57
 */
 func TestValueDelay(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		ext    map[string]any
-		want   int
-		wantOK bool
+		name        string
+		ext         map[string]any
+		want        int
+		wantPresent bool
+		wantErr     bool
 	}{
-		{name: "declared delay", ext: map[string]any{"x-mock-delay": float64(150)}, want: 150, wantOK: true},
-		{name: "integer delay", ext: map[string]any{"x-mock-delay": 200}, want: 200, wantOK: true},
-		{name: "zero delay", ext: map[string]any{"x-mock-delay": 0}, want: 0, wantOK: true},
-		{name: "absent delay", ext: map[string]any{}, want: 0, wantOK: false},
-		{name: "fractional delay invalid", ext: map[string]any{"x-mock-delay": 1.5}, want: 0, wantOK: false},
-		{name: "non-numeric invalid", ext: map[string]any{"x-mock-delay": "soon"}, want: 0, wantOK: false},
+		{name: "declared delay", ext: map[string]any{"x-mock-delay": float64(150)}, want: 150, wantPresent: true},
+		{name: "integer delay", ext: map[string]any{"x-mock-delay": 200}, want: 200, wantPresent: true},
+		{name: "zero delay", ext: map[string]any{"x-mock-delay": 0}, want: 0, wantPresent: true},
+		{name: "absent delay", ext: map[string]any{}, want: 0, wantPresent: false},
+		{name: "fractional delay invalid", ext: map[string]any{"x-mock-delay": 1.5}, want: 0, wantPresent: true, wantErr: true},
+		{name: "non-numeric invalid", ext: map[string]any{"x-mock-delay": "soon"}, want: 0, wantPresent: true, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -77,9 +79,14 @@ func TestValueDelay(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			ev := NewExampleValue(map[string]any{}, nil, tt.ext)
-			got, ok := ValueDelay(ev)
-			assert.Equal(t, tt.wantOK, ok)
-			if tt.wantOK {
+			got, present, err := ValueDelay(ev)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantPresent, present)
+			if tt.wantPresent && !tt.wantErr {
 				assert.Equal(t, tt.want, got)
 			}
 		})
@@ -105,7 +112,8 @@ func TestValueIntervalDelay_OpenAPI(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 1000, interval)
 
-	delay, ok := ValueDelay(ev)
+	delay, ok, err := ValueDelay(ev)
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, 150, delay)
 }

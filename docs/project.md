@@ -32,8 +32,10 @@
 ## Testing standarts
 - Use Testify package for all test assertions
 - Define multiple test scenarios using slice of structs
-- Each test should be marked with list of requirement scenario codes from [openspec's specs](`openspec/specs`)
-- Benchmarks can be unit or integrative, and MUST comply with the corresponding rules
+- Traceability is function-level: every `func Test*` and `func Benchmark*` under `internal/`, `cmd/` and `test/` MUST be preceded by its own adjacent block-comment Gherkin header (`/* ... */` or `/** ... */`, with conventional leading `*` decoration accepted) containing exactly one `Scenario:` marker, `When`/`Then` steps (`Given` optional), and a `Related spec scenarios:` line with comma-separated active scenario codes from [openspec's specs](`openspec/specs`) or active `openspec/changes/**/spec.md` files (never archived-only or unknown codes)
+- Helper-only test files with no `Test*`/`Benchmark*` functions do not need headers; files under `mock/` and `third_party/` are skipped
+- Benchmarks can be unit or integrative, and MUST comply with the corresponding header/metadata rules, but benchmarks NEVER count as requirement scenario coverage
+- Only non-benchmark `Test*` functions satisfy coverage: internal/ and cmd/ count as unit tests, test/ counts as integration tests
 - **Unit tests** - checking one interface at the time
   - SHOULD be placed near tested module with `_test.go` suffix
   - MUST call one interface per test exclusively
@@ -53,6 +55,16 @@
   - Excludes `mock/` directory (generated code) and `test/` directory (integration tests)
   - Threshold updated manually via PR when intentional coverage improvements are made
 - **Requirement scenario coverage**: Must remain at 100%
-  - All OpenSpec scenarios must have corresponding tests
-  - Coverage report generated as CI artifact
+  - All active OpenSpec scenarios (baseline `openspec/specs/**/spec.md` plus active `openspec/changes/**/spec.md`, excluding archive paths) must be referenced by at least one non-benchmark test function header
+  - Unknown, malformed or archived-only references and spec/header integrity errors fail the coverage check and never inflate coverage
+  - Coverage report generated as CI artifact (`coverage_report.md`)
+
+## Quality gates & scripts
+- Shared spec/test auditing logic lives in `scripts/spec_audit.py`; it is also runnable directly:
+  `python3 scripts/spec_audit.py [--root DIR]`
+- `make test-headers` — validates Gherkin headers, Related metadata, and active spec integrity (`scripts/check_test_headers.py`)
+- `make spec-coverage` — checks 100% requirement scenario coverage and writes `coverage_report.md` (`scripts/analyze_scenario_coverage.py`)
+- `make test-scripts` — runs Python unit tests for the audit scripts (`scripts/test_spec_audit.py`)
+- `make test-race` — runs the server lifecycle race regression test with `-race`
+- Run these gates (or at least `make test-headers` and `make spec-coverage`) after changing tests or OpenSpec specs.
 

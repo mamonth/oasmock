@@ -29,6 +29,8 @@ type ChannelSubscription struct {
 	// Delay is the per-example x-mock-delay (ms) applied before an event-driven
 	// emission (RS.EXT.23).
 	Delay int
+	// HasDelay reports whether x-mock-delay was declared (explicit 0 included).
+	HasDelay bool
 	// Schema is the owning schema prefix (empty = global).
 	Schema string
 	// Messages carries the message specs whose examples subscribed.
@@ -192,11 +194,26 @@ func (b *Broker) HasSubscribers(event, firingSchema string, global ...bool) bool
 	return false
 }
 
-// Fire dispatches a named event. A delay schedules delivery on a background
-// goroutine; otherwise delivery is synchronous.
+// Fire dispatches a named event using the broker's configured deliverer. A
+// delay schedules delivery on a background goroutine; otherwise delivery is
+// synchronous.
 func (b *Broker) Fire(event string, payload map[string]any, firingSchema string, global bool, delay *DelaySchedule) {
+	b.fire(event, payload, firingSchema, global, delay, nil)
+}
+
+// FireWith dispatches a named event using deliver instead of the broker's
+// configured deliverer (nil falls back to the configured deliverer). It has
+// the same resolution, delay, and shutdown behavior as Fire.
+func (b *Broker) FireWith(event string, payload map[string]any, firingSchema string, global bool, delay *DelaySchedule, deliver EventDeliverer) {
+	b.fire(event, payload, firingSchema, global, delay, deliver)
+}
+
+func (b *Broker) fire(event string, payload map[string]any, firingSchema string, global bool, delay *DelaySchedule, deliver EventDeliverer) {
 	if b == nil {
 		return
+	}
+	if deliver == nil {
+		deliver = b.deliver
 	}
 	subs, _ := b.ResolveSubscribers(event, firingSchema, global)
 	if len(subs) == 0 {
@@ -209,18 +226,18 @@ func (b *Broker) Fire(event string, payload map[string]any, firingSchema string,
 				return
 			case <-time.After(time.Duration(delay.Ms) * time.Millisecond):
 			}
-			b.deliverAll(subs, payload)
+			b.deliverAll(subs, payload, deliver)
 		}()
 		return
 	}
-	b.deliverAll(subs, payload)
+	b.deliverAll(subs, payload, deliver)
 }
 
 // deliverAll emits a payload to every resolved subscription.
-func (b *Broker) deliverAll(subs []ChannelSubscription, payload map[string]any) {
+func (b *Broker) deliverAll(subs []ChannelSubscription, payload map[string]any, deliver EventDeliverer) {
 	for _, sub := range subs {
-		if b.deliver != nil {
-			b.deliver(sub, payload)
+		if deliver != nil {
+			deliver(sub, payload)
 		} else {
 			slog.Debug("Event delivered (no deliverer)", "event", sub.Event, "address", sub.Address)
 		}

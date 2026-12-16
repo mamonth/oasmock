@@ -462,15 +462,39 @@ components:
             with HTTP 400. For AsyncAPI targets, omitting conditions (or an
             empty conditions object) with no interval registers an unconditional
             dynamic reply example.
+        delay:
+          description: |
+            Local delay applied to the mocked response or push (mirrors
+            x-mock-delay). Accepts integer milliseconds or a Go duration string
+            such as "1500ms", "2s", or "1m"; duration strings are rounded to
+            the nearest whole millisecond. Values must be in 0..86400000 ms
+            (24h). A declared local delay overrides the server-wide --delay in
+            either direction, including explicit 0. Valid for both sync and
+            async targets. Negative, fractional-number, unparseable, or
+            over-bound values are rejected with HTTP 400.
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: string
+        drop:
+          type: string
+          enum: [reset, close]
+          description: |
+            Drop the transport instead of writing a response for a matching
+            reply/response example. Valid only for reply/response examples, not
+            emission examples (event/interval). `reset` aborts the connection
+            without a close frame; `close` performs a clean close (HTTP FIN or
+            WS close frame 1000). Any delay runs before the drop; status,
+            headers, and body are suppressed.
         response:
           $ref: '#/components/schemas/ExampleResponse'
     NewExampleRequestSync:
       type: object
       description: |
         Sync (OpenAPI) target. Requires `path` (plus the shared `response`) and
-        forbids every async-only field (protocol/channel/interval/delay);
-        mixing target kinds is rejected via the not-fence, so an unknown field
-        never silently flips the request onto the async branch.
+        forbids async-only fields (protocol/channel/interval); mixing target
+        kinds is rejected via the not-fence, so an unknown field never
+        silently flips the request onto the async branch.
       allOf:
         - $ref: '#/components/schemas/NewExampleRequestBase'
         - type: object
@@ -485,7 +509,6 @@ components:
           - required: [protocol]
           - required: [channel]
           - required: [interval]
-          - required: [delay]
     NewExampleRequestAsync:
       type: object
       description: |
@@ -510,17 +533,6 @@ components:
               description: |
                 AsyncAPI-only. Positive millisecond cadence for recurring delivery
                 (mirrors x-mock-interval).
-            delay:
-              type: integer
-              minimum: 0
-              default: 0
-              description: |
-                AsyncAPI-only. Integer millisecond delay applied to a reply
-                write (or emission after a fire; mirrors x-mock-delay). Reply
-                delays must be in 0..86400000 ms (24h); negative, fractional,
-                or larger delays are rejected with HTTP 400. Reply payloads and
-                headers are rendered at match time and only the transport write
-                is delayed.
       not:
         required: [path]
     AddExampleRequest:
@@ -602,7 +614,10 @@ components:
           description: Concrete request path with path parameters substituted; omitted when equal to the route path
         responseCode:
           type: integer
-          description: Recorded response status code (0 when no response was recorded)
+          description: Recorded response status code (0 when no response was recorded, including dropped exchanges)
+        delay:
+          type: integer
+          description: Effective delay in milliseconds when a delay was applied; omitted when zero
         body:
           oneOf: 
             - type: string

@@ -81,7 +81,8 @@ func (e *exampleEngine) renderDynamicAsyncReply(dyn *dynamicExample, evaluator r
 		Payload:    jsonBody,
 		StatusCode: dyn.response.code,
 		Headers:    headers,
-		DelayMs:    dyn.delay,
+		DelayMs:    effectiveDelayMs(e.globalDelay, dyn.delay, dyn.hasDelay),
+		Drop:       dyn.drop,
 	}, nil
 }
 
@@ -174,9 +175,22 @@ func (e *exampleEngine) renderMessageSpecsResult(messages []*loader.MessageSpec,
 		if err != nil {
 			return ReplyResult{}, err
 		}
-		delay, _ := extensions.ValueDelay(example)
+		delay, hasDelay, delayErr := extensions.ValueDelay(example)
+		if delayErr != nil {
+			return ReplyResult{}, delayErr
+		}
+		drop, _, dropErr := extensions.ValueDrop(example)
+		if dropErr != nil {
+			return ReplyResult{}, dropErr
+		}
 		headers := e.renderStaticExampleHeaders(example, evaluator)
-		return ReplyResult{Produced: true, Payload: body, Headers: headers, DelayMs: delay}, nil
+		return ReplyResult{
+			Produced: true,
+			Payload:  body,
+			Headers:  headers,
+			DelayMs:  effectiveDelayMs(e.globalDelay, delay, hasDelay),
+			Drop:     drop,
+		}, nil
 	}
 	return ReplyResult{Produced: false}, nil
 }
@@ -284,9 +298,16 @@ func (e *exampleEngine) RenderAsyncPayload(example *MessageExampleView, evaluato
 	return json.Marshal(resolved)
 }
 
+// exchangeMeta carries selection-time delay/drop metadata to history without
+// delaying record creation (design D8).
+type exchangeMeta struct {
+	Delay int
+	Drop  extensions.DropMode
+}
+
 // recordAsyncExchange records an AsyncAPI message exchange in the request
-// history store (RS.ATM.15).
-func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, status int, responseBody []byte) {
+// history store (RS.ATM.15). A dropped exchange records status 0 and no body.
+func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, status int, responseBody []byte, metas ...exchangeMeta) {
 	headers := make(http.Header, len(in.Headers))
 	for k, v := range in.Headers {
 		headers.Set(k, v)
@@ -298,6 +319,15 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 	resolvedPath := in.ResolvedPath
 	if resolvedPath == "" {
 		resolvedPath = address
+	}
+	delayMs := 0
+	if len(metas) > 0 {
+		meta := metas[0]
+		delayMs = meta.Delay
+		if meta.Drop != extensions.DropNone {
+			status = 0
+			responseBody = nil
+		}
 	}
 	now := time.Now()
 	record := RequestRecord{
@@ -311,6 +341,7 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 		Query:        "",
 		Headers:      headers,
 		Body:         in.Payload,
+		Delay:        delayMs,
 		Response: &ResponseRecord{
 			StatusCode: status,
 			Headers:    http.Header{},
@@ -323,7 +354,11 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 
 // recordOutbound records a server-initiated push delivered to a consumer
 // transport with direction="out" (RS.ATM.20).
-func (e *exampleEngine) recordOutbound(protocol, address string, payload []byte) {
+func (e *exampleEngine) recordOutbound(protocol, address string, payload []byte, delays ...int) {
+	delayMs := 0
+	if len(delays) > 0 {
+		delayMs = delays[0]
+	}
 	now := time.Now()
 	e.historyStore.Add(RequestRecord{
 		ID:           fmt.Sprintf("%d", now.UnixNano()),
@@ -335,6 +370,7 @@ func (e *exampleEngine) recordOutbound(protocol, address string, payload []byte)
 		ResolvedPath: address,
 		Headers:      http.Header{},
 		Body:         payload,
+		Delay:        delayMs,
 	})
 }
 

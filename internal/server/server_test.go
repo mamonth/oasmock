@@ -2081,7 +2081,7 @@ Given a server with a random port
 When Start is called in a goroutine and Shutdown is called
 Then the server should start successfully and shut down without error
 
-Related spec scenarios: RS.MSC.1
+Related spec scenarios: RS.MSC.71
 */
 func TestStartAndShutdown(t *testing.T) {
 	config := Config{
@@ -2139,7 +2139,7 @@ This is a race-regression test: it MUST be run with the race detector
 synchronization while Shutdown read it, which the race detector flagged
 intermittently. The httpMu mutex in Start/Shutdown removes the race.
 
-Related spec scenarios: RS.MSC.1
+Related spec scenarios: RS.MSC.71
 */
 func TestConcurrentStartAndShutdownNoDataRace(t *testing.T) {
 	server, _, _, _ := newMockedServerWithGeneratedMocks(t, Config{})
@@ -2169,7 +2169,7 @@ Given a started server
 When Shutdown is called twice
 Then both calls return nil and only one graceful shutdown occurs
 
-Related spec scenarios: RS.MSC.1
+Related spec scenarios: RS.MSC.71
 */
 func TestShutdownIsIdempotent(t *testing.T) {
 	server, _, _, _ := newMockedServerWithGeneratedMocks(t, Config{})
@@ -2203,7 +2203,7 @@ func TestShutdownIsIdempotent(t *testing.T) {
 	When Shutdown is called
 	Then it should return nil without panic
 
-	Related spec scenarios: RS.MSC.1
+	Related spec scenarios: RS.MSC.71
 */
 
 func TestShutdownWithNilHTTPServer(t *testing.T) {

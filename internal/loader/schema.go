@@ -9,6 +9,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 )
 
 // Kind is the type of a loaded specification.
@@ -127,8 +128,70 @@ func loadOpenAPI(absPath string, data []byte) (*openapi3.T, error) {
 	if err := spec.Validate(loader.Context); err != nil {
 		return nil, fmt.Errorf("invalid OpenAPI schema %q: %w", absPath, err)
 	}
+	if err := ValidateOpenAPIExampleExtensions(spec); err != nil {
+		return nil, fmt.Errorf("invalid OpenAPI schema %q: %w", absPath, err)
+	}
 
 	return spec, nil
+}
+
+// ValidateOpenAPIExampleExtensions validates x-mock-delay and x-mock-drop on
+// every OpenAPI response example so invalid timing/fault declarations fail at
+// load time with a clear error.
+func ValidateOpenAPIExampleExtensions(spec *openapi3.T) error {
+	if spec == nil || spec.Paths == nil {
+		return nil
+	}
+	for path, item := range spec.Paths.Map() {
+		if err := validatePathItemExamples(path, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePathItemExamples(path string, item *openapi3.PathItem) error {
+	if item == nil {
+		return nil
+	}
+	for method, op := range item.Operations() {
+		if err := validateOperationExamples(method, path, op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOperationExamples(method, path string, op *openapi3.Operation) error {
+	if op == nil || op.Responses == nil {
+		return nil
+	}
+	for status, respRef := range op.Responses.Map() {
+		if respRef == nil || respRef.Value == nil {
+			continue
+		}
+		if err := validateResponseContent(method, path, status, respRef.Value.Content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateResponseContent(method, path, status string, content openapi3.Content) error {
+	for mediaType, mt := range content {
+		if mt == nil {
+			continue
+		}
+		for name, exRef := range mt.Examples {
+			if exRef == nil || exRef.Value == nil {
+				continue
+			}
+			if err := extensions.ValidateExampleTimingAndDrop(extensions.OpenAPIExampleValue(exRef.Value)); err != nil {
+				return fmt.Errorf("%s %s response %s (%s) example %q: %w", method, path, status, mediaType, name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // decodeDocument parses YAML or JSON bytes into a generic mapping so the

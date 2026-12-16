@@ -25,7 +25,7 @@ func (s *Server) asyncMessageHandler(mapping *RouteMapping) MessageHandler {
 		}
 		// History records the inbound exchange immediately, before any reply
 		// delay/transport write, using the recording-time snapshot (design D8).
-		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, res.Payload)
+		s.recordAsyncExchange(in, mapping.Path, http.StatusOK, res.Payload, exchangeMeta{Delay: res.DelayMs, Drop: res.Drop})
 		return res, nil
 	})
 }
@@ -45,8 +45,8 @@ func (s *Server) selectAsyncExample(message *loader.MessageSpec, evaluator runti
 	return s.engine.SelectAsyncExample(message, evaluator, opID)
 }
 
-func (s *Server) recordAsyncExchange(in InboundMessage, address string, status int, responseBody []byte) {
-	s.engine.recordAsyncExchange(in, address, status, responseBody)
+func (s *Server) recordAsyncExchange(in InboundMessage, address string, status int, responseBody []byte, metas ...exchangeMeta) {
+	s.engine.recordAsyncExchange(in, address, status, responseBody, metas...)
 }
 
 // MessageExampleView adapts an AsyncAPI message example to the ExampleValue

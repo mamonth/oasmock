@@ -115,7 +115,7 @@ Given the code registers the canonical /_mock/async|events|stream|examples route
 When the OpenAPI control spec and the router are both enumerated
 Then every registered route is documented and every documented route is real
 
-Related spec scenarios: RS.AMG.1, RS.MAPI.19, RS.AMG.22, RS.AMG.28
+Related spec scenarios: RS.MAPI.19, RS.AMG.22, RS.AMG.28
 */
 func TestControlAPISpecSync_OpenAPI(t *testing.T) {
 	t.Parallel()

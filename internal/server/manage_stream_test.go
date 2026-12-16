@@ -29,9 +29,9 @@ func dialManageStream(t *testing.T, tsURL, query string) *websocket.Conn {
 }
 
 /*
-Scenario: A plain HTTP GET to the stream endpoint is rejected
-Given a non-upgrade request to /_mock/stream
-When the request is served
+Scenario: A plain HTTP request or unsupported method on management endpoints is rejected with 405
+Given a server with the management API enabled
+When non-upgrade GET requests are sent to /_mock/stream and unsupported methods are sent to /_mock/stream or /_mock/events
 Then the server responds with HTTP 405
 
 Related spec scenarios: RS.AMG.28
@@ -43,10 +43,25 @@ func TestManageStream_PlainHTTPRejected(t *testing.T) {
 	ts := httptest.NewServer(srv.router)
 	defer ts.Close() //nolint:errcheck
 
-	resp, err := http.Get(ts.URL + "/_mock/stream")
-	require.NoError(t, err)
-	defer resp.Body.Close() //nolint:errcheck
-	assert.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
+	tests := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "GET stream non-upgrade", method: http.MethodGet, path: "/_mock/stream"},
+		{name: "POST stream unsupported method", method: http.MethodPost, path: "/_mock/stream"},
+		{name: "GET events unsupported method", method: http.MethodGet, path: "/_mock/events"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequest(tt.method, ts.URL+tt.path, nil)
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close() //nolint:errcheck
+			assert.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
+		})
+	}
 }
 
 /*

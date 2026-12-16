@@ -35,7 +35,7 @@ func (b *eventBus) setObserver(observer func(env manageEnvelope)) {
 
 // setOutboundRecorder installs the outbound-push history recorder on the
 // delivery engine (RS.ATM.20).
-func (b *eventBus) setOutboundRecorder(record func(protocol, address string, payload []byte)) {
+func (b *eventBus) setOutboundRecorder(record func(protocol, address string, payload []byte, delayMs ...int)) {
 	b.delivery.setOutboundRecorder(record)
 }
 
@@ -43,6 +43,15 @@ func (b *eventBus) setOutboundRecorder(record func(protocol, address string, pay
 // engine, plus an interval scheduler.
 func newEventBus(renderer MessageRenderer, bus ConsumerBus, verbose bool) *eventBus {
 	return newEventBusWithObserver(renderer, bus, verbose, nil)
+}
+
+// setGlobalDelay installs the server-wide base delay used when an emission
+// example declares no local delay.
+func (b *eventBus) setGlobalDelay(delay time.Duration) {
+	if b == nil || b.delivery == nil {
+		return
+	}
+	b.delivery.globalDelay = delay
 }
 
 // newEventBusWithObserver wires a broker plus an interval scheduler, installing
@@ -63,17 +72,37 @@ func newEventBusWithObserver(renderer MessageRenderer, bus ConsumerBus, verbose 
 	return b
 }
 
+// notifyEventFired emits the event-fired envelope to the management observer.
+func (b *eventBus) notifyEventFired(name string, payload map[string]any, firingSchema string, global bool) {
+	if b.observer == nil {
+		return
+	}
+	env := manageEnvelope{Type: "event"}
+	env.Event = &manageEventEnvelope{Name: name, Schema: firingSchema, Global: global, Payload: payload}
+	b.observer(env)
+}
+
 // fire dispatches a named event, reusing the broker's delay semantics.
 func (b *eventBus) fire(name string, payload map[string]any, firingSchema string, global bool, delay *eventbus.DelaySchedule) {
 	if b == nil || b.broker == nil {
 		return
 	}
-	if b.observer != nil {
-		env := manageEnvelope{Type: "event"}
-		env.Event = &manageEventEnvelope{Name: name, Schema: firingSchema, Global: global, Payload: payload}
-		b.observer(env)
-	}
+	b.notifyEventFired(name, payload, firingSchema, global)
 	b.broker.Fire(name, payload, firingSchema, global, delay)
+}
+
+// fireManagement dispatches a management-driven event: the matched example's
+// local x-mock-delay and the explicit request delay still apply, but the
+// server-wide --delay base is suppressed (RS.AMG.33, design D6).
+func (b *eventBus) fireManagement(name string, payload map[string]any, firingSchema string, global bool, requestDelayMs int) {
+	if b == nil || b.broker == nil {
+		return
+	}
+	b.notifyEventFired(name, payload, firingSchema, global)
+	deliver := func(sub eventbus.ChannelSubscription, payload map[string]any) {
+		b.delivery.deliverManagement(sub, payload, requestDelayMs)
+	}
+	b.broker.FireWith(name, payload, firingSchema, global, nil, deliver)
 }
 
 // fireTargeted fires a built-in event scoped to a single recipient connection
@@ -84,11 +113,7 @@ func (b *eventBus) fireTargeted(name string, payload map[string]any, firingSchem
 	if b == nil || b.broker == nil {
 		return
 	}
-	if b.observer != nil {
-		env := manageEnvelope{Type: "event"}
-		env.Event = &manageEventEnvelope{Name: name, Schema: firingSchema, Global: false, Payload: payload}
-		b.observer(env)
-	}
+	b.notifyEventFired(name, payload, firingSchema, false)
 	subs, _ := b.broker.ResolveSubscribers(name, firingSchema)
 	if len(subs) == 0 {
 		return
@@ -173,7 +198,7 @@ func (b *eventBus) registerSchema(prefix string, doc *asyncapi.Document) error {
 	// from any example leaves the eventBus untouched.
 	b.broker.AddSubscriptions(prefix, subs)
 	for _, p := range periodic {
-		if _, err := b.registerPeriodic(p.address, p.prefix, p.exampleID, p.spec, p.interval); err != nil {
+		if _, err := b.registerPeriodic(p.address, p.prefix, p.exampleID, p.spec, p.interval, p.delay, p.hasDelay); err != nil {
 			return err
 		}
 	}
@@ -202,9 +227,10 @@ func (b *eventBus) classifyMessageExample(channelID, msgName, address, prefix st
 	switch trig.Kind {
 	case extensions.TriggerEvent:
 		*subs = append(*subs, eventbus.ChannelSubscription{
-			Address: address,
-			Event:   trig.Identity,
-			Delay:   trig.Delay,
+			Address:  address,
+			Event:    trig.Identity,
+			Delay:    trig.Delay,
+			HasDelay: trig.HasDelay,
 			Messages: []*eventbus.MessageDeliverable{{
 				Spec:   &loader.MessageSpec{Name: msgName, Examples: []*loader.MessageExampleSpec{spec}},
 				Prefix: prefix,
@@ -213,6 +239,7 @@ func (b *eventBus) classifyMessageExample(channelID, msgName, address, prefix st
 	case extensions.TriggerPeriodic:
 		*periodic = append(*periodic, periodicRegistration{
 			address: address, prefix: prefix, exampleID: ex.Name, spec: spec, interval: trig.Interval,
+			delay: trig.Delay, hasDelay: trig.HasDelay,
 		})
 	case extensions.TriggerReply:
 		// Reply examples are served by the channel's normal reply path;
@@ -235,6 +262,8 @@ type periodicRegistration struct {
 	exampleID string
 	spec      *loader.MessageExampleSpec
 	interval  int
+	delay     int
+	hasDelay  bool
 }
 
 // registerRuntimeExample registers a dynamically added async example (POST
@@ -253,9 +282,10 @@ func (b *eventBus) registerRuntimeExample(id, address, prefix string, spec *load
 	switch trig.Kind {
 	case extensions.TriggerEvent:
 		b.broker.AddSubscriptions(prefix, []eventbus.ChannelSubscription{{
-			Address: address,
-			Event:   trig.Identity,
-			Delay:   trig.Delay,
+			Address:  address,
+			Event:    trig.Identity,
+			Delay:    trig.Delay,
+			HasDelay: trig.HasDelay,
 			Messages: []*eventbus.MessageDeliverable{{
 				Spec:   &loader.MessageSpec{Name: "runtime-" + id, Examples: []*loader.MessageExampleSpec{spec}},
 				Prefix: prefix,
@@ -263,7 +293,7 @@ func (b *eventBus) registerRuntimeExample(id, address, prefix string, spec *load
 		}})
 		return extensions.TriggerEvent, "", nil
 	case extensions.TriggerPeriodic:
-		if _, err := b.registerPeriodic(address, prefix, id, spec, trig.Interval); err != nil {
+		if _, err := b.registerPeriodic(address, prefix, id, spec, trig.Interval, trig.Delay, trig.HasDelay); err != nil {
 			return 0, "", err
 		}
 		return extensions.TriggerPeriodic, fmt.Sprintf("interval-%s-%s-%s", prefix, address, id), nil
@@ -285,7 +315,7 @@ func (b *eventBus) removeEventSubscription(prefix, id string) {
 // example at its cadence, notifying management observers (RS.AMG.27). The job
 // id is scoped by prefix, address and example identity so distinct examples
 // never collide.
-func (b *eventBus) registerPeriodic(address, prefix, exampleID string, spec *loader.MessageExampleSpec, interval int) (string, error) {
+func (b *eventBus) registerPeriodic(address, prefix, exampleID string, spec *loader.MessageExampleSpec, interval, delay int, hasDelay bool) (string, error) {
 	if interval <= 0 {
 		return "", fmt.Errorf("x-mock-interval must be a positive integer")
 	}
@@ -297,7 +327,7 @@ func (b *eventBus) registerPeriodic(address, prefix, exampleID string, spec *loa
 		ExampleID: exampleID,
 		Channel:   address,
 		Deliver: func() {
-			b.delivery.deliverPeriodic(address, prefix, spec, opID)
+			b.delivery.deliverPeriodic(address, prefix, spec, opID, delay, hasDelay)
 		},
 	})
 	go b.scheduler.Run(job)

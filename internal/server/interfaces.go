@@ -183,6 +183,7 @@ type ConsumerBus interface {
 // depend on a narrow contract instead of the concrete bus.
 type asyncDriver interface {
 	fire(name string, payload map[string]any, schema string, global bool, delay *eventbus.DelaySchedule)
+	fireManagement(name string, payload map[string]any, schema string, global bool, delayMs int)
 	fireTargeted(name string, payload map[string]any, schema string, recipient ConsumerInfo)
 	hasSubscribers(name, schema string) bool
 	doneChannel() <-chan struct{}

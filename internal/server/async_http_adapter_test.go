@@ -265,6 +265,8 @@ Scenario: Server builds a ws route via its protocol adapter
 Given a route mapping declaring the ws protocol
 When buildRouteHandler is called
 Then it returns a non-nil handler
+
+Related spec scenarios: RS.ASP.2
 */
 func TestBuildRouteHandler_WSAssignsAdapter(t *testing.T) {
 	t.Parallel()

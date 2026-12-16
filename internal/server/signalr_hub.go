@@ -8,6 +8,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/loader"
 )
 
@@ -50,7 +51,7 @@ type signalRHub struct {
 
 // exchangeRecorder records a transport-level exchange. It is the narrow hook
 // the SignalR hub uses so it never depends on the Server or the history store.
-type exchangeRecorder func(in InboundMessage, address string, status int, responseBody []byte)
+type exchangeRecorder func(in InboundMessage, address string, status int, responseBody []byte, meta exchangeMeta)
 
 // setHooks wires built-in trigger and lifecycle callbacks into the hub.
 func (h *signalRHub) setHooks(hooks builtInHooks) {
@@ -64,7 +65,7 @@ func (h *signalRHub) setExchangeRecorder(record exchangeRecorder) {
 
 // recordInbound records a successful inbound SignalR exchange. It is a no-op
 // when no recorder is installed.
-func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payload []byte, responseBody []byte) {
+func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payload []byte, res ReplyResult) {
 	if h.record == nil {
 		return
 	}
@@ -74,13 +75,19 @@ func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payloa
 			headers[k] = v[0]
 		}
 	}
+	status := 200
+	body := res.Payload
+	if res.Drop != extensions.DropNone {
+		status = 0
+		body = nil
+	}
 	h.record(InboundMessage{
 		Payload:      payload,
 		Headers:      headers,
 		ConnectionID: sc.id,
 		Protocol:     asyncapi.ProtocolSignalR,
 		ResolvedPath: sc.path,
-	}, address, 200, responseBody)
+	}, address, status, body, exchangeMeta{Delay: res.DelayMs, Drop: res.Drop})
 }
 
 // signalRExchangePayload returns the JSON payload of an inbound invocation: a

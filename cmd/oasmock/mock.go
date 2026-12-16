@@ -24,7 +24,7 @@ import (
 const (
 	defaultPort    = 19191
 	defaultTLSPort = 8443
-	defaultDelay   = 100 // milliseconds
+	defaultDelay   = 0 // milliseconds
 	minPort        = 1
 	maxPort        = 65535
 )
@@ -191,10 +191,18 @@ var mockCmd = &cobra.Command{
 	SilenceUsage:  true,
 }
 
+func mockArgValidator(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return validationError("unexpected arguments for %q: %s", cmd.CommandPath(), strings.Join(args, " "))
+	}
+	return nil
+}
+
 func init() {
 	rootCmd.AddCommand(mockCmd)
 	// Set mock as default command when no subcommand given.
 	rootCmd.RunE = mockCmd.RunE
+	mockCmd.Args = mockArgValidator
 
 	// Ensure errors and usage are handled by our custom logic
 	mockCmd.SilenceErrors = true

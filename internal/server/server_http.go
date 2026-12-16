@@ -23,8 +23,9 @@ import (
 
 type responseRecorder struct {
 	http.ResponseWriter
-	statusCode int
-	body       []byte
+	statusCode  int
+	body        []byte
+	wroteHeader bool
 }
 
 // writeJSONError writes a JSON error response with the given status code and message.
@@ -85,12 +86,20 @@ func dynamicExampleKey(mapping *RouteMapping) string {
 
 // WriteHeader captures the status code before writing.
 func (r *responseRecorder) WriteHeader(statusCode int) {
+	if r.wroteHeader {
+		return
+	}
+	r.wroteHeader = true
 	r.statusCode = statusCode
 	r.ResponseWriter.WriteHeader(statusCode)
 }
 
 // Write captures the written body.
 func (r *responseRecorder) Write(b []byte) (int, error) {
+	if !r.wroteHeader {
+		r.wroteHeader = true
+		r.statusCode = http.StatusOK
+	}
 	r.body = append(r.body, b...)
 	return r.ResponseWriter.Write(b)
 }
@@ -194,6 +203,21 @@ func (s *Server) handleMockRequestWithMapping(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	s.writeMockResponse(w, r, res)
+}
+
+func (s *Server) writeMockResponse(w http.ResponseWriter, r *http.Request, res responseResult) {
+	if cell := requestBodyCellFrom(r.Context()); cell != nil {
+		cell.delayMs = res.delayMs
+		cell.drop = res.drop
+	}
+	if !waitForDelay(r.Context(), s.lifecycleCtx, res.delayMs) {
+		return
+	}
+	if res.drop != extensions.DropNone {
+		executeHTTPDrop(w, res.drop)
+		return
+	}
 	for k, v := range res.headers {
 		w.Header().Set(k, v)
 	}
@@ -216,6 +240,8 @@ type responseResult struct {
 	headers    map[string]string
 	statusCode int
 	mediaType  string
+	delayMs    int
+	drop       extensions.DropMode
 }
 
 func (s *Server) selectAndGenerateResponse(r *http.Request, mapping *RouteMapping, pathParams map[string]string, callBody any) (responseResult, error) {
@@ -228,34 +254,21 @@ func (s *Server) selectAndGenerateResponse(r *http.Request, mapping *RouteMappin
 	if response == nil {
 		return responseResult{}, errNoResponse
 	}
-
-	var mediaTypeObj *openapi3.MediaType
-	mediaType := "application/json"
-	if len(response.Content) > 0 {
-		var mtErr error
-		mediaType, mediaTypeObj, mtErr = s.selectMediaType(response)
-		if mtErr != nil {
-			return responseResult{}, mtErr
-		}
+	mediaType, mediaTypeObj, err := s.resolveResponseMediaType(response)
+	if err != nil {
+		return responseResult{}, err
 	}
-
 	opID := mapping.Prefix + ":" + mapping.Method + ":" + mapping.Pattern
-
-	var example *openapi3.Example
-	var dynExample *dynamicExample
-	dynExample, _ = s.selectDynamicExample(mapping, evaluator)
-	if dynExample == nil {
-		if mediaTypeObj == nil {
-			return responseResult{}, errNotImplemented
-		}
-		example, _ = s.selectExample(mediaTypeObj, evaluator, opID)
-		if example == nil {
-			return responseResult{}, errNotImplemented
-		}
+	example, dynExample, err := s.selectOpenAPIExample(mapping, evaluator, opID, mediaTypeObj)
+	if err != nil {
+		return responseResult{}, err
 	}
-
 	if example != nil {
 		s.applyExtensions(example, evaluator, mapping.Prefix)
+	}
+	delayMs, drop, err := s.exampleFault(dynExample, example)
+	if err != nil {
+		return responseResult{}, err
 	}
 
 	body, headers, statusCode, genErr := s.generateResponse(example, dynExample, evaluator, statusCode)
@@ -273,7 +286,51 @@ func (s *Server) selectAndGenerateResponse(r *http.Request, mapping *RouteMappin
 		headers:    headers,
 		statusCode: parseStatusCode(statusCode),
 		mediaType:  mediaType,
+		delayMs:    delayMs,
+		drop:       drop,
 	}, nil
+}
+
+func (s *Server) resolveResponseMediaType(response *openapi3.Response) (string, *openapi3.MediaType, error) {
+	if len(response.Content) == 0 {
+		return "application/json", nil, nil
+	}
+	return s.selectMediaType(response)
+}
+
+func (s *Server) selectOpenAPIExample(mapping *RouteMapping, evaluator runtime.Evaluator, opID string, mediaTypeObj *openapi3.MediaType) (*openapi3.Example, *dynamicExample, error) {
+	if dynExample, _ := s.selectDynamicExample(mapping, evaluator); dynExample != nil {
+		return nil, dynExample, nil
+	}
+	if mediaTypeObj == nil {
+		return nil, nil, errNotImplemented
+	}
+	example, _ := s.selectExample(mediaTypeObj, evaluator, opID)
+	if example == nil {
+		return nil, nil, errNotImplemented
+	}
+	return example, nil, nil
+}
+
+// exampleFault resolves the effective delay and drop mode for a selected
+// OpenAPI dynamic or static example.
+func (s *Server) exampleFault(dynExample *dynamicExample, example *openapi3.Example) (int, extensions.DropMode, error) {
+	if dynExample != nil {
+		return effectiveDelayMs(s.config.Delay, dynExample.delay, dynExample.hasDelay), dynExample.drop, nil
+	}
+	if example == nil {
+		return effectiveDelayMs(s.config.Delay, 0, false), extensions.DropNone, nil
+	}
+	ev := extensions.OpenAPIExampleValue(example)
+	delay, hasDelay, delayErr := extensions.ValueDelay(ev)
+	if delayErr != nil {
+		return 0, extensions.DropNone, delayErr
+	}
+	drop, _, dropErr := extensions.ValueDrop(ev)
+	if dropErr != nil {
+		return 0, extensions.DropNone, dropErr
+	}
+	return effectiveDelayMs(s.config.Delay, delay, hasDelay), drop, nil
 }
 
 // fireExampleTriggers dispatches the x-event-trigger events declared on an
@@ -333,7 +390,6 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 		// Create response recorder
 		recorder := &responseRecorder{
 			ResponseWriter: w,
-			statusCode:     http.StatusOK, // default if not set
 		}
 
 		start := time.Now()
@@ -353,6 +409,7 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 			Headers:      r.Header.Clone(),
 			Body:         requestBody,
 			ParsedBody:   cell.parsed,
+			Delay:        cell.delayMs,
 			Response: &ResponseRecord{
 				StatusCode: recorder.statusCode,
 				Headers:    recorder.Header().Clone(),

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 )
 
 // RenderIntent distinguishes an inbound reply evaluation from a connect-time
@@ -63,8 +64,11 @@ type ReplyResult struct {
 	StatusCode int
 	// Headers are optional rendered HTTP response headers (fresh per match).
 	Headers map[string]string
-	// DelayMs is the reply write delay in milliseconds rendered at match time.
+	// DelayMs is the effective reply write delay in milliseconds rendered at
+	// match time (local delay when declared, otherwise the global default).
 	DelayMs int
+	// Drop is the declared transport drop outcome (empty when absent).
+	Drop extensions.DropMode
 }
 
 // MessageHandler renders an AsyncAPI message example for a route through the

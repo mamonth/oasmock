@@ -308,8 +308,8 @@ func TestManagementAPIExampleResponseStructure(t *testing.T) {
 /*
 Scenario: Management API endpoint accessible
 Given a running server with control API enabled (default)
-When a GET request is sent to /_mock/requests
-Then the server responds with HTTP 200 and a JSON list of recent requests
+When a GET request is sent to /_mock/requests and a valid POST is sent to /_mock/examples
+Then the server responds to /_mock/requests with HTTP 200 and a JSON list of recent requests, and to /_mock/examples with HTTP 200 and a success payload
 
 Related spec scenarios: RS.MAPI.1
 */
@@ -338,6 +338,27 @@ func TestManagementAPIAccessible(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result), "failed to decode response")
 	_, ok := result["data"].([]any)
 	assert.True(t, ok, "response missing data array")
+
+	exampleJSON := `{
+		"path": "/users",
+		"method": "GET",
+		"once": false,
+		"conditions": {},
+		"response": {
+			"code": 200,
+			"body": { "message": "management api accessible" }
+		}
+	}`
+	examplesResp, err := http.Post(fmt.Sprintf("http://localhost:%d/_mock/examples", port), "application/json", strings.NewReader(exampleJSON))
+	require.NoError(t, err, "failed to POST /_mock/examples")
+	defer examplesResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, examplesResp.StatusCode, "expected status 200 from /_mock/examples")
+	assert.Equal(t, "application/json", examplesResp.Header.Get("Content-Type"), "expected JSON content type from /_mock/examples")
+	var exampleResult map[string]any
+	require.NoError(t, json.NewDecoder(examplesResp.Body).Decode(&exampleResult), "failed to decode /_mock/examples response")
+	success, ok := exampleResult["success"].(bool)
+	require.True(t, ok, "success field missing or not bool")
+	assert.True(t, success, "expected success true from /_mock/examples")
 
 	// Check for any errors from the server process
 	select {

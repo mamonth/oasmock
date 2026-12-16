@@ -19,6 +19,8 @@ type dynamicExample struct {
 	ttl        int
 	once       bool
 	delay      int
+	hasDelay   bool
+	drop       extensions.DropMode
 	conditions map[string]any
 	response   struct {
 		code    int

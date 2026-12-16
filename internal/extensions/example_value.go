@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 
@@ -158,20 +159,23 @@ func ValueInterval(ev ExampleValue) (int, bool) {
 	return ms, true
 }
 
-// ValueDelay parses the x-mock-delay timing extension (integer millisecond
-// delay before emission, defaulting to zero when absent, RS.EXT.23). A
-// declared but non-integer value reports "not present" and is rejected as a
-// load error by the classifier.
-func ValueDelay(ev ExampleValue) (int, bool) {
+// ValueDelay parses the x-mock-delay timing extension (integer milliseconds or
+// a Go duration string, defaulting to zero when absent, RS.EXT.23, RS.EXT.55).
+// It returns (0, false, nil) when absent, (ms, true, nil) when valid (explicit
+// zero included), and (0, true, err) when declared but invalid.
+func ValueDelay(ev ExampleValue) (int, bool, error) {
 	if ev == nil {
-		return 0, false
+		return 0, false, nil
 	}
 	v, ok := ev.Get("x-mock-delay")
 	if !ok {
-		return 0, false
+		return 0, false, nil
 	}
-	ms, ok := AsMilliseconds(v)
-	return ms, ok
+	ms, err := ParseDelay(v)
+	if err != nil {
+		return 0, true, fmt.Errorf("x-mock-delay: %w", err)
+	}
+	return ms, true, nil
 }
 
 // asPositiveMs extracts a numeric millisecond extension that must be positive.

@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -932,12 +933,12 @@ func TestCLIIntegrationTestLocation(t *testing.T) {
 }
 
 /*
-Scenario: CLI accepts AsyncAPI files with no flag changes
-Given the oasmock binary and an AsyncAPI file with an http binding
+Scenario: CLI accepts AsyncAPI files with no flag changes and serves the HTTP channel
+Given the oasmock binary and an AsyncAPI file with a GET /employees http binding
 When invoked with --from <asyncapi.yaml>
-Then the server starts and serves the channel under the prefix
+Then the server starts, GET /employees returns the mapped message example, and other methods are not served
 
-Related spec scenarios: RS.CLI.30, RS.CLI.31, RS.ASP.1
+Related spec scenarios: RS.CLI.30, RS.ASP.1, RS.MSC.7
 */
 func TestCLIAsyncAPIAccepted(t *testing.T) {
 	if testing.Short() {
@@ -968,18 +969,158 @@ operations:
     bindings:
       http:
         method: GET
-`), 0644)
+`), 0o644)
 	require.NoError(t, err)
 
 	cmd := exec.Command(binaryPath(t), "mock", "--from", async, "--port", fmt.Sprintf("%d", port))
 	stderrPipe, err := cmd.StderrPipe()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Start(), "failed to start mock command")
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
 
 	output := captureUntil(t, stderrPipe, 6*time.Second, "Mock server started")
-	assert.Contains(t, output, "Mock server started", "mock command did not start with AsyncAPI: %s", output)
-	_ = cmd.Process.Kill()
-	_ = cmd.Wait()
+	require.Contains(t, output, "Mock server started", "mock command did not start with AsyncAPI: %s", output)
+
+	resp, err := http.Get(fmt.Sprintf("http://localhost:%d/employees", port))
+	require.NoError(t, err, "GET mapped AsyncAPI channel failed")
+	defer resp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":1}`, string(body))
+
+	wrongMethodResp, err := http.Post(fmt.Sprintf("http://localhost:%d/employees", port), "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	defer wrongMethodResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusNotFound, wrongMethodResp.StatusCode, "only the declared GET method should be served")
+}
+
+/*
+Scenario: Config file mixing OpenAPI and AsyncAPI schemas auto-detects both types
+Given a .oasmock.yaml file listing an OpenAPI schema and an AsyncAPI schema
+When the mock command starts using that configuration
+Then both the OpenAPI route and the AsyncAPI HTTP channel are served
+
+Related spec scenarios: RS.CLI.31
+*/
+func TestCLIConfigMixedOpenAPIAndAsyncAPI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	t.Parallel()
+
+	dir := t.TempDir()
+	port := clihelper.FindFreePort(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "openapi.yaml"), []byte(`openapi: 3.0.0
+info:
+  title: REST
+  version: 1.0.0
+paths:
+  /openapi-route:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                ok:
+                  value:
+                    source: openapi
+`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "asyncapi.yaml"), []byte(`asyncapi: 3.0.0
+info:
+  title: HTTP Events
+  version: 1.0.0
+channels:
+  employees:
+    address: /employees
+    messages:
+      emplMsg:
+        examples:
+          - payload:
+              id: 1
+operations:
+  getEmployees:
+    action: send
+    channel:
+      $ref: '#/channels/employees'
+    bindings:
+      http:
+        method: GET
+`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".oasmock.yaml"), []byte(fmt.Sprintf(`port: %d
+schemas:
+  - src: openapi.yaml
+  - src: asyncapi.yaml
+`, port)), 0o644))
+
+	cmd := exec.Command(binaryPath(t), "mock")
+	cmd.Dir = dir
+	stderrPipe, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start(), "failed to start mock command")
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	output := captureUntil(t, stderrPipe, 6*time.Second, "Mock server started")
+	require.Contains(t, output, "Mock server started", "mock command did not start from mixed config: %s", output)
+
+	openapiResp, err := http.Get(fmt.Sprintf("http://localhost:%d/openapi-route", port))
+	require.NoError(t, err)
+	defer openapiResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, openapiResp.StatusCode)
+	openapiBody, err := io.ReadAll(openapiResp.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"source":"openapi"}`, string(openapiBody))
+
+	asyncResp, err := http.Get(fmt.Sprintf("http://localhost:%d/employees", port))
+	require.NoError(t, err)
+	defer asyncResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, asyncResp.StatusCode)
+	asyncBody, err := io.ReadAll(asyncResp.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":1}`, string(asyncBody))
+}
+
+/*
+Scenario: CLI rejects invalid command-line arguments with exit code 2
+Given the oasmock binary
+When invoked with an unknown subcommand, extra positional arguments, unknown flags, or invalid flag values
+Then the process exits with status code 2 before starting the server
+
+Related spec scenarios: RS.CLI.15
+*/
+func TestCLIInvalidArgumentsExitCode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown subcommand", args: []string{"unknown-subcommand"}},
+		{name: "extra positional argument", args: []string{"mock", "unexpected-argument"}},
+		{name: "unknown flag", args: []string{"mock", "--unknown-flag"}},
+		{name: "non-integer port", args: []string{"mock", "--port", "abc"}},
+		{name: "out-of-range port", args: []string{"mock", "--port", "70000"}},
+		{name: "negative delay", args: []string{"mock", "--delay", "-1"}},
+		{name: "mismatched prefixes", args: []string{"mock", "--from", "schema.yaml", "--prefix", "/one", "--prefix", "/two"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code := runCLIExitCode(t, tc.args...)
+			assert.Equal(t, 2, code)
+		})
+	}
 }
 
 /*
@@ -1272,8 +1413,13 @@ func TestCLITLSErrors(t *testing.T) {
 
 func runCLIExitCode(t *testing.T, args ...string) int {
 	t.Helper()
-	cmd := exec.Command(binaryPath(t), args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binaryPath(t), args...)
 	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("CLI command %v timed out after 10s (output: %s)", args, output)
+	}
 	if err == nil {
 		return 0
 	}

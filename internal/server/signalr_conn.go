@@ -8,6 +8,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/loader"
 )
 
@@ -203,7 +204,11 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 	}
 	// Record history immediately, before any reply delay or transport write
 	// (design D8).
-	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res.Payload)
+	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res)
+	if res.Drop != extensions.DropNone {
+		submitSignalRDrop(sc, res.DelayMs, res.Drop)
+		return
+	}
 
 	stream := &signalRStream{
 		invocationID: env.InvocationID,
@@ -267,13 +272,29 @@ func (h *signalRHub) handleInvocation(sc *signalRConnection, env signalREnvelope
 		h.writeCompletion(sc, env.InvocationID, "operation has no message examples")
 		return
 	}
-	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res.Payload)
+	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res)
+	if res.Drop != extensions.DropNone {
+		submitSignalRDrop(sc, res.DelayMs, res.Drop)
+		return
+	}
 	encoded := encodeSignalRMessage(signalREnvelope{
 		Type:         signalRTypeCompletion,
 		InvocationID: env.InvocationID,
 		Result:       json.RawMessage(res.Payload),
 	})
 	submitWrite(sc, res.DelayMs, func() { sc.writer.write(encoded) })
+}
+
+// submitSignalRDrop queues the connection drop action on the ordered reply
+// scheduler. When no scheduler is present (bare test connections), it runs
+// immediately.
+func submitSignalRDrop(sc *signalRConnection, delayMs int, mode extensions.DropMode) {
+	action := func() { applyWSDrop(sc.writer, sc.scheduler, mode) }
+	if sc.scheduler == nil {
+		action()
+		return
+	}
+	sc.scheduler.submitAction(delayMs, action)
 }
 
 // handleCancelInvocation closes an open stream (RS.SHR.17).

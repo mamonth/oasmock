@@ -1,6 +1,6 @@
 # Makefile for oasmock
 
-.PHONY: help build build-cross test test-unit test-integration lint clean coverage-unit spec-coverage docker-build validate-spec check-generated
+.PHONY: help build build-cross test test-unit test-integration lint clean install generate coverage-unit test-race spec-coverage test-headers test-scripts docker-build validate-spec check-generated install-lint
 
 # Default target
 all: build
@@ -18,7 +18,10 @@ help:
 	@echo "  install        - install dependencies (go mod tidy)"
 	@echo "  generate       - run go generate"
 	@echo "  coverage-unit  - run test coverage check for unit tests only"
+	@echo "  test-race      - run the server lifecycle race regression test with -race"
 	@echo "  spec-coverage  - check requirement scenario coverage"
+	@echo "  test-headers   - validate Gherkin headers and Related spec scenario metadata"
+	@echo "  test-scripts   - run Python script unit tests"
 	@echo "  validate-spec  - lint the management API specs with Spectral"
 	@echo "  check-generated - regenerate the request schema and verify it matches"
 	@echo "  docker-build   - build Docker image from local binary"
@@ -54,6 +57,10 @@ test-integration:
 coverage-unit:
 	./scripts/check-coverage.sh 70 "$(shell go list ./... | grep -v /mock | grep -v /test | tr '\n' ' ')"
 
+# Run the server lifecycle race regression test with the race detector
+test-race:
+	go test -race -count=1 ./internal/server -run '^TestConcurrentStartAndShutdownNoDataRace$$'
+
 # Check requirement scenario coverage
 spec-coverage:
 	python3 scripts/analyze_scenario_coverage.py --detailed --output coverage_report.md
@@ -62,9 +69,13 @@ spec-coverage:
 lint:
 	golangci-lint run
 
-# Check that every unit test carries a Gherkin Scenario: header
+# Validate Gherkin headers and Related spec scenario metadata on all tests
 test-headers:
 	python3 scripts/check_test_headers.py
+
+# Run Python unit tests for scripts
+test-scripts:
+	python3 -m unittest discover -s scripts -p 'test_*.py'
 
 # Clean up
 clean:

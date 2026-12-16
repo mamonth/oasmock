@@ -68,3 +68,7 @@ The loader SHALL expose the loaded AsyncAPI model (channels, operations, message
 - **WHEN** a file has root key `asyncapi` with a version major other than 3 (e.g., `2.6.0`)
 - **THEN** the loader reports a schema validation error stating the version is unsupported
 
+#### Scenario RS.AAL.13: Exposing message example vendor extensions
+- **WHEN** an AsyncAPI message example declares arbitrary `x-*` vendor extension fields
+- **THEN** the neutral example view exposes those fields and values under `Extensions`
+

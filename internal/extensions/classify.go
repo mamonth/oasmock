@@ -24,8 +24,12 @@ type Trigger struct {
 	Identity string
 	// Interval is the millisecond cadence for periodic triggers.
 	Interval int
-	// Delay is the millisecond emission delay for event triggers.
+	// Delay is the millisecond emission/response delay for the example.
 	Delay int
+	// HasDelay reports whether x-mock-delay was declared (explicit 0 included).
+	HasDelay bool
+	// Drop is the declared x-mock-drop transport outcome (empty when absent).
+	Drop DropMode
 	// Match is the example's x-mock-match conditions (any kind).
 	Match map[string]any
 }
@@ -51,22 +55,26 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 	}
 
 	if hasDelay(ev) {
-		delay, ok := ValueDelay(ev)
-		if !ok {
-			return trig, fmt.Errorf("x-mock-delay must be an integer number of milliseconds")
-		}
-		if delay < 0 {
-			return trig, fmt.Errorf("x-mock-delay cannot be negative")
-		}
-		if delay > MaxReplyDelayMs {
-			return trig, fmt.Errorf("x-mock-delay %d exceeds the maximum delay of %d ms", delay, MaxReplyDelayMs)
+		raw, _ := ev.Get("x-mock-delay")
+		delay, err := ParseDelay(raw)
+		if err != nil {
+			return trig, fmt.Errorf("x-mock-delay: %w", err)
 		}
 		trig.Delay = delay
+		trig.HasDelay = true
+	}
+
+	drop, hasDrop, dropErr := ValueDrop(ev)
+	if dropErr != nil {
+		return trig, dropErr
 	}
 
 	if interval, hasInterval := ValueInterval(ev); hasInterval {
 		if hasMatch {
 			return trig, fmt.Errorf("example declares both x-mock-interval and x-mock-match; a periodically driven example cannot carry a match — use one trigger")
+		}
+		if hasDrop {
+			return trig, fmt.Errorf("x-mock-drop is only valid on reply/response examples, not a periodically driven example")
 		}
 		trig.Kind = TriggerPeriodic
 		trig.Interval = interval
@@ -79,6 +87,9 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 	}
 
 	if hasMatch && MatchReferencesEvent(match) {
+		if hasDrop {
+			return trig, fmt.Errorf("x-mock-drop is only valid on reply/response examples, not an event-driven example")
+		}
 		trig.Kind = TriggerEvent
 		if identity, ok := EventIdentity(match); ok {
 			if hasTemplate(identity) {
@@ -89,6 +100,7 @@ func ClassifyTrigger(ev ExampleValue) (Trigger, error) {
 		return trig, nil
 	}
 
+	trig.Drop = drop
 	trig.Kind = TriggerReply
 	return trig, nil
 }

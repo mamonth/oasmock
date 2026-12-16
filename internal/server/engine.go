@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/mamonth/oasmock/internal/extensions"
@@ -25,6 +26,7 @@ type exampleEngine struct {
 	stateStore   StateStore
 	historyStore HistoryStore
 	registry     *exampleRegistry
+	globalDelay  time.Duration
 }
 
 func newExampleEngine(config Config, deps Dependencies, registry *exampleRegistry) *exampleEngine {
@@ -33,6 +35,7 @@ func newExampleEngine(config Config, deps Dependencies, registry *exampleRegistr
 		stateStore:   deps.StateStore,
 		historyStore: deps.HistoryStore,
 		registry:     registry,
+		globalDelay:  config.Delay,
 	}
 }
 
