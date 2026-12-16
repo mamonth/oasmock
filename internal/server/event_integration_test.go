@@ -2,6 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,13 +81,102 @@ operations:
 	return doc
 }
 
+func openAPISingleTriggerEmptyPayloadDoc() *openapi3.T {
+	const yamlSpec = `
+openapi: 3.0.0
+info:
+  title: REST
+  version: 1.0.0
+paths:
+  /orders:
+    post:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                trigger:
+                  value:
+                    status: created
+                  x-event-trigger:
+                    - name: orderCreated
+`
+	ldr := openapi3.NewLoader()
+	spec, err := ldr.LoadFromData([]byte(yamlSpec))
+	if err != nil {
+		panic(err)
+	}
+	return spec
+}
+
+func openAPIFailingResponseTriggerDoc() *openapi3.T {
+	const yamlSpec = `
+openapi: 3.0.0
+info:
+  title: REST
+  version: 1.0.0
+paths:
+  /orders:
+    post:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                trigger:
+                  value:
+                    "{$request.body.id|bogus}": never
+                  x-event-trigger:
+                    - name: orderCreated
+`
+	ldr := openapi3.NewLoader()
+	spec, err := ldr.LoadFromData([]byte(yamlSpec))
+	if err != nil {
+		panic(err)
+	}
+	return spec
+}
+
+func asyncEmptyPayloadAlertDoc() *asyncapi.Document {
+	raw := `
+asyncapi: 3.0.0
+info:
+  title: Alerts
+  version: 1.0.0
+channels:
+  alerts:
+    address: /alerts
+    bindings:
+      ws:
+        method: GET
+    messages:
+      alertMsg:
+        examples:
+          - name: ex1
+            payload:
+              event: "{$event.name}"
+              data: "{$event.data}"
+            x-mock-match:
+              '{$event.name}': "orderCreated"
+operations:
+  receiveAlerts:
+    action: receive
+    channel:
+      $ref: '#/channels/alerts'
+`
+	doc, _ := asyncapi.Parse([]byte(raw))
+	return doc
+}
+
 /*
 Scenario: REST fill triggers an event delivered to an open ws stream
 Given a REST example with x-event-trigger and a subscribed AsyncAPI ws channel
 When a REST request selects the trigger example with a connected consumer
 Then the consumer receives the templated message with the event payload
 
-Related spec scenarios: RS.EVT.1, RS.EVT.12
+Related spec scenarios: RS.EVT.12
 */
 func TestEventDriver_RESTToWS(t *testing.T) {
 	t.Parallel()
@@ -229,4 +321,88 @@ func TestEventDriver_RESTToSignalRStream(t *testing.T) {
 	assert.Equal(t, "s1", env.InvocationID)
 	raw, _ := json.Marshal(env.Item)
 	assert.Contains(t, string(raw), `"symbol":"ETH"`)
+}
+
+/*
+Scenario: Single REST example trigger fires an empty-payload event when the response is produced
+Given a REST example declaring only an x-event-trigger name and a subscribed AsyncAPI ws channel
+When a REST request selects that example
+Then the HTTP response body contains the example and the consumer receives the event with an empty payload
+
+Related spec scenarios: RS.EVT.1
+*/
+func TestEventDriver_SingleTriggerEmptyPayloadAfterResponse(t *testing.T) {
+	t.Parallel()
+
+	schemas := []loader.SchemaInfo{
+		{Kind: loader.KindOpenAPI, Spec: openAPISingleTriggerEmptyPayloadDoc(), Prefix: ""},
+		{Kind: loader.KindAsyncAPI, Async: asyncEmptyPayloadAlertDoc(), Prefix: ""},
+	}
+	srv, err := New(Config{HistorySize: DefaultHistorySize}, schemas)
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/alerts"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	defer conn.Close() //nolint:errcheck
+	waitForConnections(srv, "/alerts", 1)
+
+	resp, err := http.Post(ts.URL+"/orders", "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.JSONEq(t, `{"status":"created"}`, string(body))
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(msg, &payload))
+	assert.Equal(t, "orderCreated", payload["event"])
+	assert.Empty(t, payload["data"], "trigger without payload must deliver an empty event payload")
+}
+
+/*
+Scenario: REST example trigger is not fired when the response is not produced
+Given a REST example whose response body fails to render and which declares an x-event-trigger
+When a REST request selects that example and the server returns an error
+Then the named event is not delivered to a subscribed AsyncAPI ws channel
+
+Related spec scenarios: RS.EVT.1
+*/
+func TestEventDriver_TriggerNotFiredWhenResponseNotProduced(t *testing.T) {
+	t.Parallel()
+
+	schemas := []loader.SchemaInfo{
+		{Kind: loader.KindOpenAPI, Spec: openAPIFailingResponseTriggerDoc(), Prefix: ""},
+		{Kind: loader.KindAsyncAPI, Async: asyncEmptyPayloadAlertDoc(), Prefix: ""},
+	}
+	srv, err := New(Config{HistorySize: DefaultHistorySize}, schemas)
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/alerts"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	defer conn.Close() //nolint:errcheck
+	waitForConnections(srv, "/alerts", 1)
+
+	resp, err := http.Post(ts.URL+"/orders", "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+
+	_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, msg, readErr := conn.ReadMessage()
+	require.Error(t, readErr, "event must not fire when the response is not produced, got %s", msg)
+	var netErr net.Error
+	require.True(t, errors.As(readErr, &netErr) && netErr.Timeout(),
+		"expected read timeout (no event), got %v", readErr)
 }

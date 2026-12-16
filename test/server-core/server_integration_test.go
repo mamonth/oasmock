@@ -23,6 +23,7 @@ Scenario: Basic server startup and request handling
 Given a simple OpenAPI schema
 When server is started with that schema
 Then it responds to defined endpoints with correct status codes
+And it responds with HTTP 404 to a path or method not defined in the schema
 
 Related spec scenarios: RS.MSC.1, RS.MSC.4, RS.MSC.7
 */
@@ -47,6 +48,16 @@ func TestServerBasic(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	assert.Equal(t, 200, resp.StatusCode, "expected status 200")
 	// TODO: check response body
+
+	notFoundResp, err := http.Get(fmt.Sprintf("http://localhost:%d/undefined-path", port))
+	require.NoError(t, err, "failed to request undefined path")
+	defer notFoundResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusNotFound, notFoundResp.StatusCode, "expected status 404 for undefined path")
+
+	methodResp, err := http.Post(fmt.Sprintf("http://localhost:%d/users", port), "application/json", nil)
+	require.NoError(t, err, "failed to request undefined method")
+	defer methodResp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusNotFound, methodResp.StatusCode, "expected status 404 for undefined method")
 
 	// Stop server (deferred clihelper.StopServer will handle it)
 	// Check for any errors from the server process
@@ -693,10 +704,10 @@ operations:
 /*
 Scenario: Server serves a SignalR hub from an x-signalr document
 Given an AsyncAPI spec with root x-signalr
-When a negotiate request is made and a hub ws client connects
-Then negotiate returns a token and the hub answers the handshake
+When a negotiate request is made, a hub ws client connects, and it opens a stream by channel
+Then negotiate returns a token, the hub answers the handshake, and the hub streams a framed snapshot
 
-Related spec scenarios: RS.MSC.53, RS.SHR.8, RS.SHR.14
+Related spec scenarios: RS.MSC.53, RS.ASP.3, RS.SHR.8, RS.SHR.14
 */
 func TestServerSignalRHub(t *testing.T) {
 	if testing.Short() {
@@ -760,6 +771,18 @@ operations:
 	_, hs, err := conn.ReadMessage()
 	require.NoError(t, err)
 	assert.Equal(t, "{}\x1e", string(hs))
+
+	// Positive RS.ASP.3: the hub serves the document's ws channel as a framed stream.
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":4,"invocationId":"1","target":"priceFeed"}`+"\x1e")))
+	_, frame, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(string(frame), "\x1e"), "stream item frame should be record-separated")
+	var envelope map[string]any
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(string(frame), "\x1e")), &envelope))
+	assert.Equal(t, float64(2), envelope["type"], "expected StreamItem frame")
+	rawItem, err := json.Marshal(envelope["item"])
+	require.NoError(t, err)
+	assert.Contains(t, string(rawItem), `"symbol":"ETH"`)
 
 	select {
 	case err := <-errCh:

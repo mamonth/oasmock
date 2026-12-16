@@ -7,6 +7,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func rootArgValidator(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return validationError("unknown command %q for %q", args[0], cmd.CommandPath())
+	}
+	return nil
+}
+
 func init() {
 	// Set default slog handler to stderr with info level
 	// This will be overridden by verbose flag in mock command
@@ -41,6 +48,10 @@ func init() {
 			os.Exit(0)
 		}
 	}
+	rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return validationError("%v", err)
+	})
+	rootCmd.Args = rootArgValidator
 }
 
 func Execute() {

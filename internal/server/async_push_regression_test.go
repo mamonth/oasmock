@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,12 +15,12 @@ import (
 )
 
 /*
-Scenario: One-shot push on the messages path is unchanged
+Scenario: One-shot immediate push on the messages path is unchanged
 Given a connected ws consumer and a management push targeting the canonical path
-When the push is invoked (immediate, delayed, targeted, broadcast)
+When the push is invoked immediately
 Then the consumer receives the message exactly as before the rename
 
-Related spec scenarios: RS.AMG.1, RS.AMG.5, RS.AMG.6
+Related spec scenarios: RS.AMG.2, RS.AMG.6
 */
 func TestPushMessagesPath_Unchanged(t *testing.T) {
 	t.Parallel()
@@ -52,7 +53,7 @@ Given a push with a positive delay to the canonical path
 When the response returns and the consumer reads
 Then the message arrives after the delay
 
-Related spec scenarios: RS.AMG.6
+Related spec scenarios: RS.AMG.1
 */
 func TestPushMessagesPath_Delayed(t *testing.T) {
 	t.Parallel()
@@ -67,15 +68,21 @@ func TestPushMessagesPath_Delayed(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, _, _ = conn.ReadMessage() // snapshot
 
-	body := `{"channel":"/alerts","payload":{"delayed":true},"delay":10}`
+	const delayMs = 500
+	body := fmt.Sprintf(`{"channel":"/alerts","payload":{"delayed":true},"delay":%d}`, delayMs)
+	start := time.Now()
 	resp, err := http.Post(ts.URL+"/_mock/async/messages", "application/json", strings.NewReader(body))
+	postElapsed := time.Since(start)
 	require.NoError(t, err)
 	defer resp.Body.Close() //nolint:errcheck
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Less(t, postElapsed, 250*time.Millisecond, "push request must be accepted before delayed delivery")
 
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, msg, err := conn.ReadMessage()
 	require.NoError(t, err)
+	elapsed := time.Since(start)
+	assert.GreaterOrEqual(t, elapsed, 400*time.Millisecond, "delayed push must arrive after the positive delay")
 	assert.Contains(t, string(msg), `"delayed":true`)
 }
 
@@ -129,7 +136,7 @@ Given two consumers on the same channel
 When a broadcast push targets the canonical path
 Then both consumers receive the message
 
-Related spec scenarios: RS.AMG.1
+Related spec scenarios: RS.AMG.6
 */
 func TestPushMessagesPath_Broadcast(t *testing.T) {
 	t.Parallel()

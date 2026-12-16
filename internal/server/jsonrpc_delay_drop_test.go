@@ -85,6 +85,22 @@ paths:
                     jsonrpc: "2.0"
                     result: "drop"
                     id: "{$request.body.id}"
+  /rpc/drop-close:
+    post:
+      operationId: dropClose
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                drop:
+                  x-mock-delay: "60ms"
+                  x-mock-drop: close
+                  value:
+                    jsonrpc: "2.0"
+                    result: "drop-close"
+                    id: "{$request.body.id}"
 `
 
 func newRPCFaultServer(t *testing.T, globalDelay time.Duration) (*Server, *httptest.Server) {
@@ -188,6 +204,39 @@ func TestRPC_DropSuppressesResponse(t *testing.T) {
 	assert.Empty(t, data)
 	require.Error(t, err)
 	assert.GreaterOrEqual(t, elapsed, 50*time.Millisecond, "batch drop must honor the max delay")
+
+	require.Eventually(t, func() bool {
+		for _, rec := range srv.historyStore.GetAll() {
+			if rec.Method == http.MethodPost && rec.Response != nil && rec.Response.StatusCode == 0 {
+				return true
+			}
+		}
+		return false
+	}, time.Second, 5*time.Millisecond, "dropped RPC must record responseCode 0")
+}
+
+/*
+Scenario: RPC close drop suppresses the response cleanly after the delay
+Given a JSON-RPC call selecting a drop: close example with a local delay
+When the request is sent over a raw TCP connection
+Then no response body is written, the connection closes cleanly after the delay,
+and history records responseCode 0
+
+Related spec scenarios: RS.JRP.39
+*/
+func TestRPC_DropCloseSuppressesResponseAfterDelay(t *testing.T) {
+	t.Parallel()
+
+	srv, ts := newRPCFaultServer(t, 0)
+	defer ts.Close() //nolint:errcheck
+	addr := ts.Listener.Addr().String()
+
+	start := time.Now()
+	data, err := rawTCPRequest(addr, http.MethodPost, "/rpc", `{"jsonrpc":"2.0","method":"dropClose","id":1}`)
+	elapsed := time.Since(start)
+	assert.Empty(t, data, "close drop must not write a JSON-RPC response")
+	require.NoError(t, err, "close drop must close cleanly without a transport abort")
+	assert.GreaterOrEqual(t, elapsed, 45*time.Millisecond, "close drop must honor the effective delay")
 
 	require.Eventually(t, func() bool {
 		for _, rec := range srv.historyStore.GetAll() {

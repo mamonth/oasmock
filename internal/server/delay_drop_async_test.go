@@ -52,6 +52,15 @@ func readWSMessageError(conn *websocket.Conn, timeout time.Duration) error {
 	return err
 }
 
+func requireWSReadTimeout(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	err := readWSMessageError(conn, 150*time.Millisecond)
+	require.Error(t, err)
+	var netErr net.Error
+	require.True(t, errors.As(err, &netErr) && netErr.Timeout(),
+		"expected no frame or close action (read timeout), got %v", err)
+}
+
 func postHTTPWithTiming(url, body string) (int, time.Duration, error) {
 	start := time.Now()
 	resp, err := http.Post(url, "application/json", strings.NewReader(body))
@@ -352,4 +361,44 @@ func TestSignalRReply_DelayedDropDisconnectConsumesOnce(t *testing.T) {
 	raw, err := json.Marshal(env.Result)
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"symbol":"ETH"`, "once dynamic example stays consumed after disconnect")
+}
+
+/*
+Scenario: Server shutdown cancels pending delayed SignalR drops
+Given once SignalR reply examples with delayed drops for an Invocation and an initial stream snapshot
+When the server shuts down before the delay elapses
+Then the pending drops are cancelled with no completion, stream item, or post-shutdown close action, and once stays consumed
+
+Related spec scenarios: RS.SHR.37
+*/
+func TestSignalRReply_DelayedDropShutdownCancelled(t *testing.T) {
+	t.Parallel()
+
+	srv := newSignalRReplyServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	invocationID := registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","conditions":{"{$message.payload.kind}":"shutdown-invoke"},"once":true,"delay":500,"drop":"reset","response":{"code":200,"body":{"x":1}}}`)
+	streamID := registerReplyExample(t, ts.URL, `{"protocol":"signalr","channel":"/priceFeed","conditions":{"{$message.payload.kind}":"shutdown-stream"},"once":true,"delay":500,"drop":"close","response":{"code":200,"body":{"x":1}}}`)
+
+	invocationConn := dialSignalRHub(t, ts.URL, "/hub")
+	streamConn := dialSignalRHub(t, ts.URL, "/hub")
+	require.NoError(t, invocationConn.WriteMessage(websocket.TextMessage,
+		signalRInvocationFrame("sd-inv", "getStatus", map[string]any{"kind": "shutdown-invoke"})))
+	require.NoError(t, streamConn.WriteMessage(websocket.TextMessage,
+		signalRStreamFrame("sd-stream", "priceFeed", map[string]any{"kind": "shutdown-stream"})))
+	require.Eventually(t, func() bool {
+		return srv.registry.isOnceUsed(invocationID) && srv.registry.isOnceUsed(streamID)
+	}, 2*time.Second, 5*time.Millisecond, "both delayed examples must be selected before shutdown")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, srv.Shutdown(ctx))
+
+	time.Sleep(600 * time.Millisecond)
+	requireWSReadTimeout(t, invocationConn)
+	requireWSReadTimeout(t, streamConn)
+
+	assert.True(t, srv.registry.isOnceUsed(invocationID), "selected once invocation example must stay consumed")
+	assert.True(t, srv.registry.isOnceUsed(streamID), "selected once snapshot example must stay consumed")
 }

@@ -84,6 +84,36 @@ paths:
                   x-mock-drop: close
                   value:
                     ok: true
+  /delay-drop-reset:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                dropped:
+                  x-mock-delay: "80ms"
+                  x-mock-drop: reset
+                  x-mock-headers:
+                    X-Should-Not-Appear: "1"
+                  value:
+                    leaked: true
+  /delay-drop-close:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                dropped:
+                  x-mock-delay: "80ms"
+                  x-mock-drop: close
+                  x-mock-headers:
+                    X-Should-Not-Appear: "1"
+                  value:
+                    leaked: true
 `
 
 func newFaultServer(t *testing.T, globalDelay time.Duration) *Server {
@@ -190,8 +220,15 @@ func TestGlobalDelayScopeOverrideAndManagementExclusion(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	assert.Less(t, elapsed, 100*time.Millisecond, "explicit zero must cancel global delay")
 
+	// POST /_mock/examples must not inherit global delay either.
+	start := time.Now()
+	resp := postExample(t, ts.URL, `{"path":"/global","delay":50,"response":{"code":200,"body":{"dynamic":true}}}`)
+	postElapsed := time.Since(start)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+	assert.Less(t, postElapsed, 100*time.Millisecond, "POST /_mock/examples must not be delayed")
+
 	// Local positive delay replaces global delay (downward in this case).
-	addExample(t, ts.URL, `{"path":"/global","delay":50,"response":{"code":200,"body":{"dynamic":true}}}`)
 	status, _, elapsed = getJSON(t, ts.URL+"/global")
 	assert.Equal(t, http.StatusOK, status)
 	assert.GreaterOrEqual(t, elapsed, 35*time.Millisecond)
@@ -313,6 +350,47 @@ func TestHTTPDropResetAndClose(t *testing.T) {
 	data, err = rawTCPRequest(addr, http.MethodGet, "/drop-close", "")
 	assert.Empty(t, data, "close drop must not send a response")
 	require.NoError(t, err, "clean close should read EOF without a transport error")
+}
+
+/*
+Scenario: Delayed drop waits the delay then drops without response bytes
+Given OpenAPI examples declaring both x-mock-delay and x-mock-drop with headers and a body
+When raw HTTP/1.1 requests are sent to the matching paths
+Then each waits the declared delay and drops without sending status, headers, or body
+
+Related spec scenarios: RS.EXT.62
+*/
+func TestOpenAPIDelayedDropWaitsThenDropsWithoutResponse(t *testing.T) {
+	t.Parallel()
+
+	srv := newFaultServer(t, 0)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+	addr := ts.Listener.Addr().String()
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "reset drop", path: "/delay-drop-reset", wantErr: true},
+		{name: "close drop", path: "/delay-drop-close", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
+			data, err := rawTCPRequest(addr, http.MethodGet, tt.path, "")
+			elapsed := time.Since(start)
+
+			assert.Empty(t, data, "drop must suppress status, headers, and body")
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.GreaterOrEqual(t, elapsed, 60*time.Millisecond, "declared delay must run before drop")
+		})
+	}
 }
 
 /*
@@ -445,10 +523,10 @@ func TestHTTPDelayedDropShutdownCancels(t *testing.T) {
 /*
 Scenario: Async management endpoints ignore global delay
 Given a server with a global delay and async management endpoints
-When push, fire-event, consumer discovery, and stream endpoints are called
+When push, fire-event, consumer discovery, and non-upgrade stream requests are made
 Then they respond without the global delay while explicit push delay is accepted
 
-Related spec scenarios: RS.AMG.33, RS.AMG.34
+Related spec scenarios: RS.AMG.28, RS.AMG.33, RS.AMG.34
 */
 func TestManagementAsyncEndpointsIgnoreGlobalDelay(t *testing.T) {
 	t.Parallel()
@@ -472,6 +550,14 @@ func TestManagementAsyncEndpointsIgnoreGlobalDelay(t *testing.T) {
 	resp.Body.Close() //nolint:errcheck
 	assert.Less(t, time.Since(start), 100*time.Millisecond, "management push must not wait for global or explicit delay")
 
+	start = time.Now()
+	resp, err = http.Post(ts.URL+"/_mock/events", "application/json",
+		strings.NewReader(`{"name":"levelUp","payload":{"level":"warn"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+	assert.Less(t, time.Since(start), 100*time.Millisecond, "management fire-event must not wait for global delay")
+
 	status, _, elapsed := getJSON(t, ts.URL+"/_mock/async/consumers")
 	assert.Equal(t, http.StatusOK, status)
 	assert.Less(t, elapsed, 100*time.Millisecond)
@@ -482,4 +568,81 @@ func TestManagementAsyncEndpointsIgnoreGlobalDelay(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
 	resp.Body.Close() //nolint:errcheck
 	assert.Less(t, time.Since(start), 100*time.Millisecond)
+}
+
+/*
+Scenario: Management stream WebSocket connect/disconnect and consumer operations ignore global delay
+Given a server with a non-zero global delay and a management stream subscriber
+When the subscriber connects, a consumer connects and is discovered and disconnected,
+an event is fired, and the subscriber disconnects
+Then every management stream, consumer, and fire-event operation proceeds without the global delay
+
+Related spec scenarios: RS.AMG.33, RS.AMG.34
+*/
+func TestManagementStreamAndFireEventIgnoreGlobalDelay(t *testing.T) {
+	t.Parallel()
+
+	const globalDelay = 500 * time.Millisecond
+	const maxUndelayedResponse = 250 * time.Millisecond
+
+	srv, err := New(Config{
+		Delay:            globalDelay,
+		HistorySize:      DefaultHistorySize,
+		EnableControlAPI: true,
+	}, []loader.SchemaInfo{{Kind: loader.KindAsyncAPI, Async: parsePushDoc(t), Prefix: ""}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	start := time.Now()
+	stream := dialManageStream(t, ts.URL, "")
+	defer stream.Close() //nolint:errcheck
+	connectElapsed := time.Since(start)
+	assert.Less(t, connectElapsed, maxUndelayedResponse, "management stream WebSocket connect must not inherit global delay")
+	require.Eventually(t, func() bool {
+		srv.manageStream.mu.RLock()
+		defer srv.manageStream.mu.RUnlock()
+		return len(srv.manageStream.subs) == 1
+	}, time.Second, 5*time.Millisecond)
+
+	dialWS(t, ts.URL, "/alerts")
+	connected := readManageEnvelopes(t, stream, 1, func(e manageEnvelope) bool {
+		return e.Type == "consumer" && e.Consumer != nil && e.Consumer.Action == "connected"
+	})
+	require.Len(t, connected, 1)
+	connID := connected[0].Consumer.ConnectionID
+	require.NotEmpty(t, connID)
+
+	status, _, elapsed := getJSON(t, ts.URL+"/_mock/async/consumers")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Less(t, elapsed, maxUndelayedResponse, "consumer discovery must not inherit global delay")
+
+	start = time.Now()
+	resp, err := http.Post(ts.URL+"/_mock/events", "application/json",
+		strings.NewReader(`{"name":"probe","payload":{"kind":"ping"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+	assert.Less(t, time.Since(start), maxUndelayedResponse, "fire-event must not inherit global delay")
+	events := readManageEnvelopes(t, stream, 1, func(e manageEnvelope) bool {
+		return e.Type == "event" && e.Event != nil && e.Event.Name == "probe"
+	})
+	require.Len(t, events, 1)
+
+	start = time.Now()
+	req, err := http.NewRequest(http.MethodDelete, ts.URL+"/_mock/async/consumers/"+connID, nil)
+	require.NoError(t, err)
+	delResp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, delResp.StatusCode)
+	delResp.Body.Close() //nolint:errcheck
+	assert.Less(t, time.Since(start), maxUndelayedResponse, "consumer disconnect must not inherit global delay")
+
+	require.NoError(t, stream.Close())
+	require.Eventually(t, func() bool {
+		srv.manageStream.mu.RLock()
+		defer srv.manageStream.mu.RUnlock()
+		return len(srv.manageStream.subs) == 0
+	}, 350*time.Millisecond, 5*time.Millisecond, "management stream disconnect must not inherit global delay")
 }

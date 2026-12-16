@@ -188,6 +188,11 @@ go build ./cmd/oasmock
 
 ```bash
 go test ./...
+make test-headers      # Gherkin headers, Related spec metadata, spec integrity
+make spec-coverage     # 100% requirement scenario coverage report
+make test-scripts      # Python unit tests for audit scripts
+make test-race         # server lifecycle race regression test
+python3 scripts/spec_audit.py   # shared spec/test audit entrypoint
 ```
 
 ### Linting

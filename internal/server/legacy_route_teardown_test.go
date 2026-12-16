@@ -16,7 +16,7 @@ Given a server with the canonical async management routes
 When a management push is sent to the removed /_mock/ws/push path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.AMG.1, RS.AMG.6
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_PushAlias404(t *testing.T) {
 	t.Parallel()
@@ -38,7 +38,7 @@ Given a server with the canonical async management routes
 When consumers are listed via the removed /_mock/ws/consumers path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.AMG.8
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_ConsumersAlias404(t *testing.T) {
 	t.Parallel()
@@ -59,7 +59,7 @@ Given a server with the canonical async management routes
 When a consumer is disconnected via the removed /_mock/ws/disconnect path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.AMG.14
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_DisconnectAlias404(t *testing.T) {
 	t.Parallel()
@@ -81,7 +81,7 @@ Given a server with the canonical events endpoint
 When an event is fired via the removed /_mock/events/fire path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.MAPI.22, RS.MAPI.32
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_EventsFireAlias404(t *testing.T) {
 	t.Parallel()
@@ -103,7 +103,7 @@ Given a server with the canonical examples endpoint
 When a recurring push is scheduled via the removed /_mock/ws/schedule path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.MAPI.25, RS.AMG.27
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_SchedulePush404(t *testing.T) {
 	t.Parallel()
@@ -125,7 +125,7 @@ Given a server with the canonical examples endpoint
 When a schedule is stopped via the removed /_mock/ws/schedule/{pushId} path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.MAPI.30, RS.AMG.27
+Related spec scenarios: RS.MAPI.92
 */
 func TestLegacyRouteTeardown_ScheduleStop404(t *testing.T) {
 	t.Parallel()

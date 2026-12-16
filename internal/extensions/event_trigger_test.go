@@ -14,7 +14,7 @@ Given an OpenAPI example with an x-event-trigger list
 When ExtractEventTriggers is called
 Then the parsed triggers carry name, payload, delay and global flags
 
-Related spec scenarios: RS.EVT.1, RS.EVT.2, RS.EVT.3, RS.EVT.4
+Related spec scenarios: RS.EVT.2, RS.EVT.3, RS.EVT.4
 */
 func TestExtractEventTriggers(t *testing.T) {
 	t.Parallel()
@@ -44,6 +44,34 @@ func TestExtractEventTriggers(t *testing.T) {
 	assert.Equal(t, "1", triggers[0].Payload["orderId"])
 	assert.Equal(t, "notified", triggers[1].Name)
 	assert.False(t, triggers[1].Global)
+}
+
+/*
+Scenario: Extracting a single event trigger without a payload
+Given an OpenAPI example with an x-event-trigger entry carrying only a name
+When ExtractEventTriggers is called
+Then it returns one trigger with that name and an empty payload
+
+Related spec scenarios: RS.EVT.1
+*/
+func TestExtractEventTriggers_EmptyPayload(t *testing.T) {
+	t.Parallel()
+
+	ex := &openapi3.Example{
+		Extensions: map[string]any{
+			"x-event-trigger": []any{
+				map[string]any{"name": "orderCreated"},
+			},
+		},
+	}
+
+	triggers, ok := ExtractEventTriggers(ex)
+	require.True(t, ok)
+	require.Len(t, triggers, 1)
+	assert.Equal(t, "orderCreated", triggers[0].Name)
+	assert.Empty(t, triggers[0].Payload)
+	assert.Zero(t, triggers[0].Delay)
+	assert.False(t, triggers[0].Global)
 }
 
 /*

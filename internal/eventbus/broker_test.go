@@ -125,12 +125,41 @@ func TestBroker_FireWithDelaySchedules(t *testing.T) {
 }
 
 /*
+Scenario: Firing a named event with an empty payload
+Given a broker with a subscriber for orderCreated
+When Fire is called with a nil payload and no delay
+Then the subscriber's deliverer receives the event with an empty payload
+
+Related spec scenarios: RS.EVT.1
+*/
+func TestBroker_FireEmptyPayload(t *testing.T) {
+	t.Parallel()
+
+	delivered := make(chan map[string]any, 1)
+	broker := NewBroker(func(sub ChannelSubscription, payload map[string]any) {
+		delivered <- payload
+	})
+
+	broker.AddSubscriptions("/v1", []ChannelSubscription{
+		{Address: "/v1/alerts", Event: "orderCreated"},
+	})
+
+	broker.Fire("orderCreated", nil, "/v1", false, nil)
+	select {
+	case payload := <-delivered:
+		assert.Empty(t, payload)
+	case <-time.After(time.Second):
+		t.Fatal("expected delivery for empty-payload event")
+	}
+}
+
+/*
 Scenario: Immediate delivery with no delay
 Given an event with no delay
 When fire is called
 Then the delivery happens synchronously
 
-Related spec scenarios: RS.EVT.1, RS.EVT.3
+Related spec scenarios: RS.EVT.3
 */
 func TestBroker_FireImmediate(t *testing.T) {
 	t.Parallel()

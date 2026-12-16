@@ -74,7 +74,7 @@ Given a management schedule request against the removed /_mock/ws/schedule path
 When the schedule endpoint is invoked
 Then the server responds 404 Not Found (the 410 stub is removed)
 
-Related spec scenarios: RS.MAPI.25, RS.AMG.27
+Related spec scenarios: RS.MAPI.92
 */
 func TestSchedulePush_Removed(t *testing.T) {
 	t.Parallel()
@@ -160,7 +160,7 @@ Given a server with an AsyncAPI ws channel and a fire-event subscription
 When an event fires and a push occurs on the same channel
 Then both deliveries reach a connected consumer
 
-Related spec scenarios: RS.AMG.1, RS.AMG.6, RS.AMG.20, RS.EVT.16
+Related spec scenarios: RS.AMG.6, RS.AMG.20, RS.EVT.16
 */
 func TestAsyncManagement_LiveConnections(t *testing.T) {
 	t.Parallel()

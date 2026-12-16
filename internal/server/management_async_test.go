@@ -101,7 +101,7 @@ Given a management push request without a delay and a connected consumer
 When the push endpoint is invoked
 Then the consumer receives the message
 
-Related spec scenarios: RS.AMG.1, RS.AMG.2, RS.AMG.6
+Related spec scenarios: RS.AMG.2, RS.AMG.6
 */
 func TestPushEndpoint_Immediate(t *testing.T) {
 	t.Parallel()
@@ -115,7 +115,6 @@ func TestPushEndpoint_Immediate(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close() //nolint:errcheck
 
-	// Consume the receive-operation snapshot emitted on connect.
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, _, err = conn.ReadMessage()
 	require.NoError(t, err)
@@ -152,6 +151,44 @@ func TestPushEndpoint_NegativeDelay(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close() //nolint:errcheck
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+/*
+Scenario: Pushing with zero delay is allowed and delivered immediately
+Given a management push request with delay 0 and a connected consumer
+When the push endpoint is invoked
+Then the server responds with HTTP 200 and the consumer receives the message immediately
+
+Related spec scenarios: RS.AMG.3
+*/
+func TestPushEndpoint_ZeroDelay(t *testing.T) {
+	t.Parallel()
+
+	srv := newPushServer(t)
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/alerts"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	defer conn.Close() //nolint:errcheck
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, _, err = conn.ReadMessage()
+	require.NoError(t, err)
+
+	body := `{"channel":"/alerts","payload":{"msg":"zero-delay"},"delay":0}`
+	start := time.Now()
+	resp, err := http.Post(ts.URL+"/_mock/async/messages", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), time.Second, "delay 0 must deliver immediately")
+	assert.JSONEq(t, `{"msg":"zero-delay"}`, string(msg))
 }
 
 /*

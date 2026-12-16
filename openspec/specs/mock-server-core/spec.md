@@ -124,7 +124,7 @@ The mock server SHALL maintain a mutable state that can be read and written via 
 - **AND** previously saved state value for same key is empty (null)
 - **THEN** the server sets the corresponding state value to 1 (as number)
 
-#### Scenario RS.MSC.22: Incrementing number state value with positive number value 
+#### Scenario RS.MSC.22: Incrementing number state value with positive number value
 - **WHEN** one of `x-mock-set-state` properties value contains `{ increment: 1 }`
 - **AND** previously saved state value for same key is a number (in string or number form)
 - **THEN** the server increments the corresponding state value by 1
@@ -361,3 +361,10 @@ For an HTTP/1.1 reply or response whose matched example declares `drop`, the ser
 #### Scenario RS.MSC.70: Drop does not block other requests
 - **WHEN** one request matches a delayed or dropped example while another request matches a normal example
 - **THEN** the normal request is served without waiting for the dropped request's delay or connection teardown
+
+### Requirement: Server lifecycle
+The server SHALL support graceful startup and shutdown, including repeated, concurrent, or pre-start shutdown calls, without panicking or racing.
+
+#### Scenario RS.MSC.71: Safe server startup and shutdown
+- **WHEN** a server is started and `Shutdown` is called once, repeatedly, concurrently with `Start`, or before `Start`
+- **THEN** `Shutdown` returns without error or panic, `Start` returns after shutdown, and concurrent start/shutdown does not race

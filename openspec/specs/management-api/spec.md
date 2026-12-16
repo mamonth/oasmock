@@ -11,6 +11,10 @@ The mock server SHALL provide an HTTP API for runtime management under the `/_mo
 - **WHEN** the mock server is running
 - **THEN** endpoints `/_mock/examples` and `/_mock/requests` are accessible
 
+#### Scenario RS.MAPI.92: Removed legacy management aliases return 404
+- **WHEN** a request is sent to a removed legacy management path such as `/_mock/ws/*` or `/_mock/events/fire`
+- **THEN** the server responds with HTTP 404
+
 ### Requirement: Add example endpoint
 The mock server SHALL provide `POST /_mock/examples` to add a custom mock example.
 

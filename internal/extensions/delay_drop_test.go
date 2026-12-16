@@ -121,7 +121,7 @@ Given event-driven and periodic examples declaring x-mock-drop
 When ClassifyTrigger is called
 Then the example is rejected as an emission drop declaration
 
-Related spec scenarios: RS.EXT.61, RS.EXT.62
+Related spec scenarios: RS.EXT.61
 */
 func TestClassifyTrigger_DropOnEmissionRejected(t *testing.T) {
 	t.Parallel()

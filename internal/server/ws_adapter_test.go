@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -559,4 +562,70 @@ func TestWSKeepalive_SignalRUnaffected(t *testing.T) {
 	_, pong, err := conn.ReadMessage()
 	require.NoError(t, err, "SignalR session must remain alive despite the raw ws idle config")
 	assert.Contains(t, string(pong), `"type":6`)
+}
+
+/*
+Scenario: Management stream is unaffected by raw WebSocket keepalive settings
+Given a server configured with short raw ws idle and server ping intervals
+When a management stream subscriber stays silent past the raw idle window and receives an event envelope
+Then the management stream stays open, sends no raw ws keepalive pings, and delivers the envelope
+
+Related spec scenarios: RS.WSK.13
+*/
+func TestWSKeepalive_ManagementStreamUnaffected(t *testing.T) {
+	t.Parallel()
+
+	srv, err := New(Config{
+		HistorySize:      DefaultHistorySize,
+		EnableControlAPI: true,
+		WSKeepalive: &asyncapi.WSKeepalive{
+			ReadIdle:          durPtr(50 * time.Millisecond),
+			ReadIdleExtension: durPtr(0),
+			PingInterval:      durPtr(20 * time.Millisecond),
+			WriteExtendsRead:  boolPtr(true),
+		},
+	}, []loader.SchemaInfo{{Kind: loader.KindAsyncAPI, Async: parsePushDoc(t), Prefix: ""}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close()
+
+	stream := dialManageStream(t, ts.URL, "")
+	defer stream.Close() //nolint:errcheck
+	var pings atomic.Int32
+	stream.SetPingHandler(func(string) error {
+		pings.Add(1)
+		return nil
+	})
+	envelopes := make(chan manageEnvelope, 4)
+	go func() {
+		for {
+			_, raw, rerr := stream.ReadMessage()
+			if rerr != nil {
+				return
+			}
+			var env manageEnvelope
+			if json.Unmarshal(raw, &env) == nil {
+				envelopes <- env
+			}
+		}
+	}()
+
+	time.Sleep(250 * time.Millisecond)
+	assert.Zero(t, pings.Load(), "raw ws keepalive pings must not be sent on the management stream")
+
+	resp, err := http.Post(ts.URL+"/_mock/events", "application/json",
+		strings.NewReader(`{"name":"streamAlive","payload":{"ok":true}}`))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+
+	select {
+	case env := <-envelopes:
+		assert.Equal(t, "event", env.Type)
+		require.NotNil(t, env.Event)
+		assert.Equal(t, "streamAlive", env.Event.Name)
+	case <-time.After(2 * time.Second):
+		t.Fatal("management stream did not remain active after the raw ws idle window")
+	}
 }

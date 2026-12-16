@@ -271,6 +271,8 @@ Scenario: Capturing x-* extensions on a message example
 Given an AsyncAPI message example with an arbitrary vendor extension
 When Parse is called
 Then the neutral example view surfaces the extension generically under x-*
+
+Related spec scenarios: RS.AAL.13
 */
 func TestParse_MessageExampleVendorExtensions(t *testing.T) {
 	t.Parallel()
@@ -293,6 +295,7 @@ channels:
             payload:
               level: info
             x-mock-once: true
+            x-vendor-flag: enabled
 operations:
   receiveAlerts:
     action: receive
@@ -305,7 +308,8 @@ operations:
 	require.Len(t, doc.Channels[0].Messages, 1)
 	examples := doc.Channels[0].Messages[0].Examples
 	require.Len(t, examples, 1)
-	assert.Contains(t, examples[0].Extensions, "x-mock-once")
+	assert.Equal(t, true, examples[0].Extensions["x-mock-once"])
+	assert.Equal(t, "enabled", examples[0].Extensions["x-vendor-flag"])
 }
 
 const channelKeepaliveDoc = `asyncapi: 3.0.0

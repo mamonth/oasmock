@@ -322,11 +322,11 @@ func TestIntegration_ConnectionTargeting(t *testing.T) {
 
 /*
 Scenario: The deprecated /_mock/ws/* aliases answer 404 after teardown
-Given a connected consumer on a running server
-When a push is sent to each removed /_mock/ws/* path
+Given a running server with the canonical management API
+When requests are sent to each removed legacy management path
 Then the server responds with HTTP 404 for every legacy path
 
-Related spec scenarios: RS.AMG.1, RS.AMG.6, RS.AMG.14
+Related spec scenarios: RS.MAPI.92
 */
 func TestIntegration_DeprecatedAliasesGone404(t *testing.T) {
 	t.Parallel()
@@ -366,7 +366,7 @@ Given a request to the removed /_mock/ws/schedule path
 When the schedule endpoint is invoked
 Then the server responds with 404 Not Found
 
-Related spec scenarios: RS.MAPI.25, RS.AMG.27
+Related spec scenarios: RS.MAPI.92
 */
 func TestIntegration_ScheduleGone404(t *testing.T) {
 	t.Parallel()
@@ -386,7 +386,7 @@ Given a connected consumer and a management message to the new messages path
 When POST /_mock/async/messages delivers a payload to the channel
 Then the consumer receives the templated message
 
-Related spec scenarios: RS.AMG.1, RS.AMG.2, RS.AMG.6
+Related spec scenarios: RS.AMG.2, RS.AMG.6
 */
 func TestIntegration_MessagesPush(t *testing.T) {
 	t.Parallel()

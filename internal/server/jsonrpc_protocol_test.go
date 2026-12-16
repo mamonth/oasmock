@@ -1,7 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mamonth/oasmock/internal/loader"
@@ -460,4 +464,65 @@ func TestNewJsonRpcProtocol_FromConfig(t *testing.T) {
 	proto := NewJsonRpcProtocol(cfg)
 	assert.Equal(t, "application/json", proto.ContentType())
 	assert.Equal(t, "method", proto.callPath)
+}
+
+/*
+Scenario: Server registers the RPC gateway handler at the configured path
+Given an OpenAPI spec with x-rpc configuring a custom gateway path and content type
+When a JSON-RPC call is posted to the configured path
+Then the gateway handles it using the configured content type and dispatches the procedure
+
+Related spec scenarios: RS.JRP.1
+*/
+func TestNewJsonRpcProtocol_RegistersGatewayAtConfiguredPath(t *testing.T) {
+	t.Parallel()
+
+	const spec = `
+openapi: 3.0.3
+info:
+  title: Custom RPC Gateway
+  version: 1.0.0
+x-rpc:
+  gateway: /custom-rpc
+  protocolType: json-rpc
+  contentType: application/json-rpc
+  procedure:
+    call: method
+    match: post.operationId
+paths:
+  /custom-rpc/echo:
+    post:
+      operationId: echo
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                default:
+                  value:
+                    jsonrpc: "2.0"
+                    result: "echo-{$request.body.id}"
+                    id: "{$request.body.id}"
+`
+	schemas := []loader.SchemaInfo{{Kind: loader.KindOpenAPI, Spec: mustOpenAPISpec(t, spec), Prefix: ""}}
+	srv, err := New(Config{HistorySize: DefaultHistorySize}, schemas)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	body := `{"jsonrpc":"2.0","method":"echo","id":7}`
+	req := httptest.NewRequest(http.MethodPost, "/custom-rpc", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	srv.router.ServeHTTP(w, req)
+
+	resp := w.Result()
+	defer resp.Body.Close() //nolint:errcheck
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "application/json-rpc", resp.Header.Get("Content-Type"))
+	var result map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	assert.Equal(t, "echo-7", result["result"])
+	assert.Equal(t, float64(7), result["id"])
 }
