@@ -204,7 +204,7 @@ Given a static OpenAPI example declaring x-mock-delay as a duration string
 When the matching HTTP request is made
 Then the response is delayed by the rounded millisecond amount
 
-Related spec scenarios: RS.EXT.47, RS.EXT.50
+Related spec scenarios: RS.EXT.55, RS.EXT.58
 */
 func TestOpenAPIStaticDurationDelay(t *testing.T) {
 	t.Parallel()

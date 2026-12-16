@@ -13,7 +13,7 @@ Given delay values expressed as Go duration strings or integer milliseconds
 When they are parsed
 Then valid values resolve to rounded whole milliseconds
 
-Related spec scenarios: RS.EXT.47, RS.EXT.48, RS.EXT.50
+Related spec scenarios: RS.EXT.55, RS.EXT.56, RS.EXT.58
 */
 func TestParseDelay_DurationStringsAndRounding(t *testing.T) {
 	t.Parallel()
@@ -66,7 +66,7 @@ Given negative, fractional-number, unparseable, or over-bound delay values
 When ParseDelay is called
 Then it returns a clear error
 
-Related spec scenarios: RS.EXT.49, RS.MAPI.82
+Related spec scenarios: RS.EXT.57, RS.MAPI.82
 */
 func TestParseDelay_InvalidRejected(t *testing.T) {
 	t.Parallel()
@@ -83,7 +83,7 @@ Given examples declaring valid, absent, unknown, or non-string x-mock-drop
 When ValueDrop is called
 Then reset/close parse, absence is reported, and invalid values error
 
-Related spec scenarios: RS.EXT.51, RS.EXT.52
+Related spec scenarios: RS.EXT.59, RS.EXT.60
 */
 func TestValueDrop_ValidAndInvalid(t *testing.T) {
 	t.Parallel()
@@ -121,7 +121,7 @@ Given event-driven and periodic examples declaring x-mock-drop
 When ClassifyTrigger is called
 Then the example is rejected as an emission drop declaration
 
-Related spec scenarios: RS.EXT.53, RS.EXT.54
+Related spec scenarios: RS.EXT.61, RS.EXT.62
 */
 func TestClassifyTrigger_DropOnEmissionRejected(t *testing.T) {
 	t.Parallel()
@@ -161,7 +161,7 @@ Given OpenAPI example extensions with valid duration/drop or invalid values
 When ValidateExampleTimingAndDrop runs
 Then valid values pass and invalid values return a clear error
 
-Related spec scenarios: RS.EXT.47, RS.EXT.49, RS.EXT.51, RS.EXT.52
+Related spec scenarios: RS.EXT.55, RS.EXT.57, RS.EXT.59, RS.EXT.60
 */
 func TestValidateExampleTimingAndDrop(t *testing.T) {
 	t.Parallel()

@@ -160,7 +160,7 @@ func ValueInterval(ev ExampleValue) (int, bool) {
 }
 
 // ValueDelay parses the x-mock-delay timing extension (integer milliseconds or
-// a Go duration string, defaulting to zero when absent, RS.EXT.23, RS.EXT.47).
+// a Go duration string, defaulting to zero when absent, RS.EXT.23, RS.EXT.55).
 // It returns (0, false, nil) when absent, (ms, true, nil) when valid (explicit
 // zero included), and (0, true, err) when declared but invalid.
 func ValueDelay(ev ExampleValue) (int, bool, error) {

@@ -35,7 +35,7 @@ Given an OpenAPI example with a valid duration delay and drop value
 When the example extensions are validated
 Then the example is accepted
 
-Related spec scenarios: RS.EXT.47, RS.EXT.51
+Related spec scenarios: RS.EXT.55, RS.EXT.59
 */
 func TestValidateOpenAPIExampleExtensions_Valid(t *testing.T) {
 	t.Parallel()
@@ -53,7 +53,7 @@ Given OpenAPI examples with an unparseable delay or unknown drop value
 When the example extensions are validated
 Then a clear validation error is returned
 
-Related spec scenarios: RS.EXT.49, RS.EXT.52
+Related spec scenarios: RS.EXT.57, RS.EXT.60
 */
 func TestValidateOpenAPIExampleExtensions_Invalid(t *testing.T) {
 	t.Parallel()

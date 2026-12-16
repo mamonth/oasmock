@@ -54,7 +54,7 @@ When the delay is extracted
 Then it resolves to the declared value (defaulting to zero when absent) and
 invalid declared values report an error while remaining present
 
-Related spec scenarios: RS.EXT.23, RS.EXT.49
+Related spec scenarios: RS.EXT.23, RS.EXT.57
 */
 func TestValueDelay(t *testing.T) {
 	t.Parallel()

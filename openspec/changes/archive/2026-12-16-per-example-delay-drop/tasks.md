@@ -2,9 +2,9 @@
 
 ## 1. Delay and drop parsing, presence, and validation
 
-- [x] 1.1 Add shared duration/delay parsing in `internal/extensions` accepting integer ms or Go duration strings rounded to nearest whole ms, preserving the 0..86,400,000 ms bound and rejecting negative/unparseable values and fractional JSON numbers; verify with unit tests covering valid strings, rounding, bounds, and invalid inputs (`RS.EXT.47`–`RS.EXT.49`).
+- [x] 1.1 Add shared duration/delay parsing in `internal/extensions` accepting integer ms or Go duration strings rounded to nearest whole ms, preserving the 0..86,400,000 ms bound and rejecting negative/unparseable values and fractional JSON numbers; verify with unit tests covering valid strings, rounding, bounds, and invalid inputs (`RS.EXT.55`–`RS.EXT.57`).
 - [x] 1.2 Add delay presence (`present`/`HasDelay`) to extension extraction and trigger/subscription models so explicit `0` is distinguishable from absent; verify with table-driven unit tests for declared `0`, absent, and positive values.
-- [x] 1.3 Add `DropMode` parsing (`reset`/`close`, absent, unknown error) and validate `x-mock-drop` on OpenAPI and AsyncAPI examples, rejecting drop on emission/periodic examples; verify unit tests cover valid, unknown, and emission rejection (`RS.EXT.51`–`RS.EXT.53`).
+- [x] 1.3 Add `DropMode` parsing (`reset`/`close`, absent, unknown error) and validate `x-mock-drop` on OpenAPI and AsyncAPI examples, rejecting drop on emission/periodic examples; verify unit tests cover valid, unknown, and emission rejection (`RS.EXT.59`–`RS.EXT.61`).
 - [x] 1.4 Wire load-time validation of OpenAPI example `x-mock-delay`/`x-mock-drop` and AsyncAPI classification through the shared parser; verify schema load/startup tests fail with clear errors for invalid spec values.
 - [x] 1.5 Update `docs/extensions.md` with delay duration formats/rounding, presence/override semantics, and `x-mock-drop` behavior; verify documented examples match implemented parsing tests.
 
@@ -13,7 +13,7 @@
 - [x] 2.1 Add one effective-delay helper (`local when present else global`) and propagate global `Config.Delay` into engine/openapi/async reply/event-delivery boundary computations without adding transport knowledge to the engine; verify unit tests for absent local, present local positive, explicit zero, and both directions of override (`RS.MSC.66`).
 - [x] 2.2 Change the CLI default delay in `cmd/oasmock/mock.go` from 100 ms to 0 ms and tighten existing default/custom delay tests to narrow timing windows; verify `go test ./cmd/oasmock/...` and affected integration tests pass with the tighter ranges (`RS.MSC.35`, `RS.MSC.36`).
 - [x] 2.3 Remove the global sleep middleware from `server_routes.go` and ensure management sync/async routes never apply global delay while explicit management timing fields keep their behavior; verify integration/unit tests assert immediate management responses with non-zero global delay (`RS.MSC.65`, `RS.MAPI.91`, `RS.AMG.33`, `RS.AMG.34`).
-- [x] 2.4 Apply effective delay to OpenAPI sync responses (static and dynamic examples, including explicit `delay: 0`) and to RPC single/batch responses with batch maximum across response-producing calls; verify HTTP/RPC integration tests cover delay application, zero override, and batch max (`RS.EXT.50`, `RS.MSC.64`, `RS.JRP.37`, `RS.JRP.38`).
+- [x] 2.4 Apply effective delay to OpenAPI sync responses (static and dynamic examples, including explicit `delay: 0`) and to RPC single/batch responses with batch maximum across response-producing calls; verify HTTP/RPC integration tests cover delay application, zero override, and batch max (`RS.EXT.58`, `RS.MSC.64`, `RS.JRP.37`, `RS.JRP.38`).
 - [x] 2.5 Apply effective delay to event-driven, connect/receive built-in, periodic, and Server-push/WS/SignalR deliveries using the subscription/example presence and global base; verify unit/integration tests cover global default, local override, explicit zero, and shutdown cancellation (`RS.EVT.27`–`RS.EVT.29`, `RS.ASP.24`, `RS.ASP.25`, `RS.SHR.36`).
 
 ## 3. HTTP drop executor, shutdown, and history
