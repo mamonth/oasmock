@@ -147,7 +147,7 @@ When EvaluateParamsMatch runs against a matching message context
 Then every template token is rendered and the condition matches only when both
 rendered sides are equal
 
-Related spec scenarios: RS.EXT.41, RS.EXT.30, RS.ATM.31
+Related spec scenarios: RS.EXT.50, RS.EXT.30, RS.ATM.31
 */
 func TestEvaluateParamsMatch_EmbeddedTemplates(t *testing.T) {
 	t.Parallel()
@@ -191,7 +191,7 @@ When EvaluateParamsMatch runs
 Then string vs string uses exact equality, while string vs number keeps
 existing numeric coercion and schema conditions keep typed keys
 
-Related spec scenarios: RS.EXT.42, RS.ATM.31
+Related spec scenarios: RS.EXT.51, RS.ATM.31
 */
 func TestEvaluateParamsMatch_StringComparisonExact(t *testing.T) {
 	t.Parallel()
@@ -233,7 +233,7 @@ Given a condition template referencing a missing message payload path
 When EvaluateParamsMatch runs
 Then the condition does not match and returns no error
 
-Related spec scenarios: RS.EXT.29, RS.EXT.41
+Related spec scenarios: RS.EXT.29, RS.EXT.50
 */
 func TestEvaluateParamsMatch_EmbeddedTemplateFailureFailsClosed(t *testing.T) {
 	t.Parallel()
@@ -259,7 +259,7 @@ Given a JSON-schema condition value whose key contains an embedded template
 When EvaluateParamsMatch runs
 Then the rendered key string is validated against the schema
 
-Related spec scenarios: RS.EXT.45, RS.EXT.2
+Related spec scenarios: RS.EXT.53, RS.EXT.2
 */
 func TestEvaluateParamsMatch_SchemaKeyEmbeddedTemplate(t *testing.T) {
 	t.Parallel()

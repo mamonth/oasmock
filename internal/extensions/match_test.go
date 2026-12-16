@@ -497,7 +497,7 @@ When the reference matchers run
 Then embedded closed templates count as context references, while unclosed
 template-looking literal text does not
 
-Related spec scenarios: RS.EXT.41, RS.EXT.43
+Related spec scenarios: RS.EXT.50, RS.EXT.52
 */
 func TestMatchReferences_TemplateTokensOnly(t *testing.T) {
 	t.Parallel()

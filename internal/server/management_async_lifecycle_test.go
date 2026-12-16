@@ -74,7 +74,7 @@ Given a management schedule request against the removed /_mock/ws/schedule path
 When the schedule endpoint is invoked
 Then the server responds 404 Not Found (the 410 stub is removed)
 
-Related spec scenarios: RS.AMG.12
+Related spec scenarios: RS.MAPI.25, RS.AMG.27
 */
 func TestSchedulePush_Removed(t *testing.T) {
 	t.Parallel()

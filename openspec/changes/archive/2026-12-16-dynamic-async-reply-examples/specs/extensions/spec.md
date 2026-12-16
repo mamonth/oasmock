@@ -9,7 +9,7 @@ An `x-mock-match` condition referencing an unavailable expression source SHALL f
 - **WHEN** a sync example references `{$event.*}`, a reply-path example references a source unavailable for its transport (e.g. `{$message.headers.*}` on a raw WS frame), or a condition template (whole or embedded) references an unavailable source
 - **THEN** the condition never matches and the server logs a verbose-mode warning rather than erroring; a `once` example is not consumed by that failed match
 
-#### Scenario RS.EXT.40: Reply connection context availability
+#### Scenario RS.EXT.54: Reply connection context availability
 - **WHEN** a WS or SignalR reply example references `{$connection.id}`, `{$connection.channel}`, `{$connection.path}`, `{$connection.query.<key>}`, or `{$connection.header.<key>}`
 - **THEN** those values resolve from the connection metadata captured at upgrade; an HTTP target with any `{$connection.*}` condition is rejected at registration with HTTP 400 instead of being evaluated
 
@@ -28,7 +28,7 @@ The mock server SHALL classify an example as event-driven when `x-mock-match` co
 - **WHEN** a spec example has `x-mock-match: {'{$event.name}': '{$state.envName}'}` or `{'{$event.name}': 'order-{$state.tenant}'}`
 - **THEN** the server rejects the spec at load with a clear error instead of registering a subscription keyed by the literal template/expression string
 
-#### Scenario RS.EXT.44: Embedded templated event identity is rejected
+#### Scenario RS.EXT.47: Embedded templated event identity is rejected
 - **WHEN** an event-driven example declares `x-mock-match: {'{$event.name}': 'order-{$state.tenant}'}`
 - **THEN** the server rejects the spec at load and the equivalent runtime registration with a clear identity error instead of subscribing under the literal template string or a wildcard
 
@@ -68,30 +68,30 @@ The mock server SHALL support `x-mock-interval` (positive integer milliseconds) 
 - **WHEN** a reply-path `x-mock-match` condition contains a string template on either side (e.g. `"pre-{$message.payload.kind}": "pre-1"`, `"type": "{$message.payload.type}"`, or `"{$message.payload.type}": "type"`)
 - **THEN** every closed `{$...}` template is interpolated into the surrounding string and rendered string operands are compared as strings; an evaluation failure fails closed and logs in verbose mode
 
-#### Scenario RS.EXT.38: Delayed send-reply write
+#### Scenario RS.EXT.48: Delayed send-reply write
 - **WHEN** a static async send-reply example declares `x-mock-delay: 150` and matches an inbound message
 - **THEN** the server renders the payload and response headers at match time and writes the reply 150 ms after the match
 
-#### Scenario RS.EXT.39: Rejecting an out-of-range reply delay
+#### Scenario RS.EXT.49: Rejecting an out-of-range reply delay
 - **WHEN** a send-reply example declares `x-mock-delay` greater than 86,400,000 ms (or a management request declares an equivalent `delay`)
 - **THEN** the server rejects the spec/request with a clear error (load error / HTTP 400)
 
 ### Requirement: Condition string template evaluation
 `x-mock-match` condition keys and string values SHALL be evaluated as string templates: every closed `{$...}` token is interpolated into surrounding literal text; unmatched/unclosed `{$` remains literal. Rendered strings compare with exact string equality, string-vs-number keeps numeric coercion, schema objects keep typed keys. Classification inspects only closed template tokens; missing sources/errors fail closed without consuming `once`.
 
-#### Scenario RS.EXT.41: Embedded templates in condition keys and values
+#### Scenario RS.EXT.50: Embedded templates in condition keys and values
 - **WHEN** a condition uses embedded templates on either or both sides, such as `{"pre-{$message.payload.kind}": "pre-1"}` or `{"{$message.payload.kind}-{$message.payload.b}": "1-1"}`
 - **THEN** every closed template token is rendered as a string (non-string values JSON-encoded) and the condition matches when the rendered sides are equal
 
-#### Scenario RS.EXT.42: Rendered string operands use exact string equality
+#### Scenario RS.EXT.51: Rendered string operands use exact string equality
 - **WHEN** a condition compares rendered strings such as `"042"` and `"42"`, while another condition compares a string `"042"` with the number `42`
 - **THEN** the string-vs-string condition does not match, while the string-vs-number comparison keeps existing numeric coercion and matches
 
-#### Scenario RS.EXT.43: Unclosed template-like text remains literal
+#### Scenario RS.EXT.52: Unclosed template-like text remains literal
 - **WHEN** a condition contains unmatched/unclosed text such as `"echo {$message.payload.kind"` without a closing brace
 - **THEN** it is treated as literal text, is not classified as a reply/event/connection context reference, and does not match by template evaluation
 
-#### Scenario RS.EXT.45: JSON-schema conditions preserve typed keys and render embedded templates
+#### Scenario RS.EXT.53: JSON-schema conditions preserve typed keys and render embedded templates
 - **WHEN** a JSON-schema condition uses a whole-string expression key such as `{$event.data}` for an object schema, or an embedded-template key such as `pre-{$message.payload.kind}` for a string schema
 - **THEN** the whole-string expression key retains its evaluated JSON type for schema validation, while the embedded-template key is rendered as a string and validated against the schema
 

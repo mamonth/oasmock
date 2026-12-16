@@ -103,7 +103,7 @@ Given a server with the canonical examples endpoint
 When a recurring push is scheduled via the removed /_mock/ws/schedule path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.AMG.12
+Related spec scenarios: RS.MAPI.25, RS.AMG.27
 */
 func TestLegacyRouteTeardown_SchedulePush404(t *testing.T) {
 	t.Parallel()
@@ -125,7 +125,7 @@ Given a server with the canonical examples endpoint
 When a schedule is stopped via the removed /_mock/ws/schedule/{pushId} path
 Then the server responds with HTTP 404 Not Found
 
-Related spec scenarios: RS.AMG.13
+Related spec scenarios: RS.MAPI.30, RS.AMG.27
 */
 func TestLegacyRouteTeardown_ScheduleStop404(t *testing.T) {
 	t.Parallel()

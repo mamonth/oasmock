@@ -80,7 +80,7 @@ When a dynamic reply condition uses embedded templates on both sides and a
 matching request arrives
 Then registration succeeds and the rendered template sides select the reply
 
-Related spec scenarios: RS.MAPI.83, RS.EXT.41, RS.ATM.31
+Related spec scenarios: RS.MAPI.83, RS.EXT.50, RS.ATM.31
 */
 func TestIntegration_DynamicReplyEmbeddedTemplateConditions(t *testing.T) {
 	t.Parallel()
