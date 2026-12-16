@@ -188,7 +188,7 @@ Given a SignalR dynamic reply conditioned on connection metadata
 When invocations arrive on connections with different query values
 Then only the matching connection selects the dynamic reply
 
-Related spec scenarios: RS.SHR.34, RS.MAPI.74, RS.EXT.40
+Related spec scenarios: RS.SHR.34, RS.MAPI.74, RS.EXT.54
 */
 func TestSignalRDynamicReply_ConnectionConditions(t *testing.T) {
 	t.Parallel()

@@ -366,7 +366,7 @@ Given a request to the removed /_mock/ws/schedule path
 When the schedule endpoint is invoked
 Then the server responds with 404 Not Found
 
-Related spec scenarios: RS.AMG.12, RS.AMG.13
+Related spec scenarios: RS.MAPI.25, RS.AMG.27
 */
 func TestIntegration_ScheduleGone404(t *testing.T) {
 	t.Parallel()

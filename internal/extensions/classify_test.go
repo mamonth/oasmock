@@ -158,7 +158,7 @@ When ClassifyTrigger is called
 Then it returns a clear load error instead of registering a subscription keyed
 by the literal template string (which could never match a fired identity)
 
-Related spec scenarios: RS.EXT.33, RS.EXT.44
+Related spec scenarios: RS.EXT.33, RS.EXT.47
 */
 func TestClassifyTrigger_NonLiteralIdentityRejected(t *testing.T) {
 	t.Parallel()
@@ -186,7 +186,7 @@ condition
 When ClassifyTrigger is called
 Then the example is event-driven with a wildcard identity
 
-Related spec scenarios: RS.EXT.34, RS.EXT.41
+Related spec scenarios: RS.EXT.34, RS.EXT.50
 */
 func TestClassifyTrigger_EmbeddedEventConditionWildcard(t *testing.T) {
 	t.Parallel()

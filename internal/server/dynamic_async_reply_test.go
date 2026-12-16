@@ -349,7 +349,7 @@ Given a delayed dynamic HTTP reply whose body references state
 When state changes during the delay
 Then the response reflects the match-time state and waits for the delay
 
-Related spec scenarios: RS.ASP.15, RS.EXT.38
+Related spec scenarios: RS.ASP.15, RS.EXT.48
 */
 func TestDynamicReply_HTTPMatchTimeRenderAndDelay(t *testing.T) {
 	t.Parallel()
@@ -561,7 +561,7 @@ value sides
 When a matching inbound HTTP message arrives
 Then the example registers as a reply and matches on the rendered strings
 
-Related spec scenarios: RS.MAPI.83, RS.EXT.41, RS.ATM.31
+Related spec scenarios: RS.MAPI.83, RS.EXT.50, RS.ATM.31
 */
 func TestDynamicReply_EmbeddedTemplateConditions(t *testing.T) {
 	t.Parallel()
@@ -585,7 +585,7 @@ Given a once reply example whose state condition initially evaluates false
 When it falls through and the state later satisfies the condition
 Then the once example is still eligible and matches
 
-Related spec scenarios: RS.ATM.29, RS.EXT.29, RS.EXT.40
+Related spec scenarios: RS.ATM.29, RS.EXT.29, RS.EXT.54
 */
 func TestDynamicReply_NonMatchDoesNotConsumeOnce(t *testing.T) {
 	t.Parallel()
@@ -770,7 +770,7 @@ Given a static spec reply example declaring x-mock-delay
 When a matching request arrives
 Then the response is delayed and carries the rendered static payload
 
-Related spec scenarios: RS.EXT.38, RS.ASP.15
+Related spec scenarios: RS.EXT.48, RS.ASP.15
 */
 func TestDynamicReply_StaticDelayApplied(t *testing.T) {
 	t.Parallel()
@@ -802,7 +802,7 @@ Given a static AsyncAPI reply example declaring x-mock-headers with a template
 When a matching HTTP request arrives
 Then the response carries the rendered header value
 
-Related spec scenarios: RS.EXT.38, RS.ATM.14
+Related spec scenarios: RS.EXT.48, RS.ATM.14
 */
 func TestDynamicReply_StaticXMockHeaders(t *testing.T) {
 	t.Parallel()
@@ -941,7 +941,7 @@ When frames arrive on a connection with matching metadata
 Then the connection-conditioned reply matches, the header-conditioned reply
 fails closed, and no per-frame headers are invented
 
-Related spec scenarios: RS.MAPI.74, RS.EXT.40, RS.ATM.26, RS.ATM.25
+Related spec scenarios: RS.MAPI.74, RS.EXT.54, RS.ATM.26, RS.ATM.25
 */
 func TestDynamicReply_WSConnectionContextAndHeaderIsolation(t *testing.T) {
 	t.Parallel()
@@ -1114,7 +1114,7 @@ x-mock-delay
 When the server loads the schema
 Then startup returns an error
 
-Related spec scenarios: RS.EXT.39, RS.MAPI.82
+Related spec scenarios: RS.EXT.49, RS.MAPI.82
 */
 func TestDynamicReply_StaticOverBoundDelayRejectedAtLoad(t *testing.T) {
 	t.Parallel()
@@ -1258,7 +1258,7 @@ When a client connects with an upgrade header and sends a frame
 Then the condition fails closed (the upgrade header is only visible via
 {$connection.*})
 
-Related spec scenarios: RS.ATM.26, RS.EXT.40
+Related spec scenarios: RS.ATM.26, RS.EXT.54
 */
 func TestDynamicReply_WSRawHeaderFailsClosed(t *testing.T) {
 	t.Parallel()

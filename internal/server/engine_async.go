@@ -104,7 +104,7 @@ func (e *exampleEngine) renderHeadersFresh(headers map[string]string, evaluator 
 }
 
 // renderStaticExampleHeaders renders a static spec example's declared headers
-// at match time into a fresh map (RS.EXT.38, RS.ATM.14).
+// at match time into a fresh map (RS.EXT.48, RS.ATM.14).
 func (e *exampleEngine) renderStaticExampleHeaders(example *MessageExampleView, evaluator runtime.Evaluator) map[string]string {
 	headersMap, ok := extensions.ValueHeaders(example)
 	if !ok || len(headersMap) == 0 {

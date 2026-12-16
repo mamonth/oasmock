@@ -15,7 +15,7 @@ When ParseTemplate runs
 Then closed {$...} tokens are expression parts, surrounding text is literal,
 and unmatched braces stay literal
 
-Related spec scenarios: RS.EXT.41, RS.EXT.43
+Related spec scenarios: RS.EXT.50, RS.EXT.52
 */
 func TestParseTemplate(t *testing.T) {
 	t.Parallel()
@@ -93,7 +93,7 @@ Given evaluated values of string, number, boolean, object, and null types
 When FormatTemplateValue runs
 Then strings are returned verbatim and other values are JSON-encoded
 
-Related spec scenarios: RS.EXT.41, RS.EXT.42
+Related spec scenarios: RS.EXT.50, RS.EXT.51
 */
 func TestFormatTemplateValue(t *testing.T) {
 	t.Parallel()
