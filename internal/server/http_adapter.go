@@ -5,14 +5,16 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 )
 
 // httpProtocolAdapter serves AsyncAPI http channels by reusing the HTTP mock
 // response pipeline through the shared MessageHandler (RS.ASP.1, RS.ASP.10).
-type httpProtocolAdapter struct{}
+type httpProtocolAdapter struct {
+	lifecycleCtx context.Context
+}
 
 // Protocol implements ProtocolAdapter.
 func (a *httpProtocolAdapter) Protocol() string { return asyncapi.ProtocolHTTP }
@@ -30,7 +32,11 @@ func (a *httpProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHand
 			writeJSONErrorf(w, http.StatusInternalServerError, "failed to render message: %v", err)
 			return
 		}
-		if !waitReplyDelay(r.Context(), res.DelayMs) {
+		if !waitForDelay(r.Context(), a.lifecycleCtx, res.DelayMs) {
+			return
+		}
+		if res.Drop != extensions.DropNone {
+			executeHTTPDrop(w, res.Drop)
 			return
 		}
 		writeHTTPReply(w, res)
@@ -63,25 +69,6 @@ func inboundFromHTTP(r *http.Request, body []byte) InboundMessage {
 		Cookies:      cookies,
 		Protocol:     asyncapi.ProtocolHTTP,
 		ResolvedPath: r.URL.Path,
-	}
-}
-
-// waitReplyDelay waits for the reply delay while honoring request-context
-// cancellation. It reports whether the response may be written.
-func waitReplyDelay(ctx context.Context, delayMs int) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	if delayMs <= 0 {
-		return true
-	}
-	timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return ctx.Err() == nil
 	}
 }
 

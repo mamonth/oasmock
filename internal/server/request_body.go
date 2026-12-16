@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/mamonth/oasmock/internal/extensions"
 )
 
 // formMediaType is the media type decoded into named form fields.
@@ -212,7 +213,9 @@ func coerceScalar(s string, schema *openapi3.Schema) any {
 // requestBodyCell carries the typed request-body parse from the mock handler to
 // the history middleware, so history shows the same values templates see.
 type requestBodyCell struct {
-	parsed any
+	parsed  any
+	delayMs int
+	drop    extensions.DropMode
 }
 
 type requestBodyCellKey struct{}

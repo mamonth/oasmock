@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/mamonth/oasmock/internal/asyncapi"
+	"github.com/mamonth/oasmock/internal/extensions"
 )
 
 // wsUpgrader upgrades incoming HTTP requests to WebSocket connections.
@@ -201,6 +202,47 @@ func (w *wsWriter) writeClose(code int, reason string) {
 // RS.AMG.17).
 func (w *wsWriter) abort() {
 	w.close()
+}
+
+// dropReset closes the connection without a close frame, forcing a TCP RST
+// where the underlying transport supports SO_LINGER.
+func (w *wsWriter) dropReset() {
+	if w == nil || w.conn == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if tcp := unwrapTCPConn(w.conn.UnderlyingConn()); tcp != nil {
+		_ = tcp.SetLinger(0)
+	}
+	_ = w.conn.Close()
+}
+
+// dropClose sends a normal WebSocket close frame (code 1000) and closes the
+// connection.
+func (w *wsWriter) dropClose() {
+	if w == nil || w.conn == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
+	_ = w.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+	_ = w.conn.Close()
+}
+
+// applyWSDrop executes a declared drop mode on an ordered connection scheduler
+// and cancels pending actions on that scheduler.
+func applyWSDrop(wr *wsWriter, scheduler *replyScheduler, mode extensions.DropMode) {
+	switch mode {
+	case extensions.DropReset:
+		wr.dropReset()
+	case extensions.DropClose:
+		wr.dropClose()
+	}
+	if scheduler != nil {
+		scheduler.close()
+	}
 }
 
 // close closes the connection.
@@ -439,7 +481,11 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				ConnectionPath:    connPath,
 			})
 			if herr == nil && res.Produced {
-				if res.DelayMs > 0 {
+				if res.Drop != extensions.DropNone {
+					if !scheduler.submitAction(res.DelayMs, func() { applyWSDrop(wr, scheduler, res.Drop) }) {
+						return
+					}
+				} else if res.DelayMs > 0 {
 					if !scheduler.submit(res.DelayMs, func() { wr.write(res.Payload) }) {
 						return
 					}
@@ -492,6 +538,12 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 			if !res.Produced {
 				// A send with no reply messages back an ack frame (RS.ASP.9).
 				if !scheduler.submit(0, func() { wr.write([]byte("{}")) }) {
+					break
+				}
+				continue
+			}
+			if res.Drop != extensions.DropNone {
+				if !scheduler.submitAction(res.DelayMs, func() { applyWSDrop(wr, scheduler, res.Drop) }) {
 					break
 				}
 				continue

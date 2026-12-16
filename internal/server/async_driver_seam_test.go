@@ -25,6 +25,9 @@ type stubAsyncDriver struct {
 func (d *stubAsyncDriver) fire(name string, payload map[string]any, schema string, global bool, delay *eventbus.DelaySchedule) {
 	d.fired = append(d.fired, name)
 }
+func (d *stubAsyncDriver) fireManagement(name string, payload map[string]any, schema string, global bool, delayMs int) {
+	d.fired = append(d.fired, name)
+}
 func (d *stubAsyncDriver) fireTargeted(name string, payload map[string]any, schema string, recipient ConsumerInfo) {
 	d.targeted = true
 }

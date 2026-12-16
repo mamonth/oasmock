@@ -93,19 +93,17 @@ func newExampleID(namespace string) string {
 
 // addExampleRequest is the decoded body of POST /_mock/examples.
 type addExampleRequest struct {
-	Path       string         `json:"path"`
-	Method     string         `json:"method"`
-	Protocol   string         `json:"protocol"`
-	Channel    string         `json:"channel"`
-	Interval   int            `json:"interval"`
-	Delay      int            `json:"delay"`
-	Once       bool           `json:"once"`
-	Validate   *bool          `json:"validate"`
-	TTL        int            `json:"ttl"`
-	Conditions map[string]any `json:"conditions"`
-	// intervalSet and delaySet record whether the async-only timing fields
-	// were present in the request body. Presence matters for sync targets
-	// because zero/negative values must still be rejected (RS.MAPI.28).
+	Path        string              `json:"path"`
+	Method      string              `json:"method"`
+	Protocol    string              `json:"protocol"`
+	Channel     string              `json:"channel"`
+	Interval    int                 `json:"interval"`
+	DelayMs     int                 `json:"-"`
+	Drop        extensions.DropMode `json:"-"`
+	Once        bool                `json:"once"`
+	Validate    *bool               `json:"validate"`
+	TTL         int                 `json:"ttl"`
+	Conditions  map[string]any      `json:"conditions"`
 	intervalSet bool
 	delaySet    bool
 	Response    struct {
@@ -145,6 +143,9 @@ func (s *Server) validateResolvedExample(req *addExampleRequest, mapping *RouteM
 		if err := validateAsyncExampleRequest(mapping, req); err != nil {
 			return err
 		}
+	}
+	if req.Drop != extensions.DropNone && isEmissionExample(mapping, req) {
+		return fmt.Errorf("'drop' is only valid on reply/response examples, not emission examples")
 	}
 	if req.Validate != nil && !*req.Validate {
 		return nil
@@ -207,12 +208,11 @@ func decodeRawRequestFields(bodyBytes []byte) (map[string]any, error) {
 	return raw, nil
 }
 
-// rejectSyncTimingFields rejects the async-only timing fields on an OpenAPI
-// (sync) target (RS.MAPI.28): interval/delay are only meaningful for AsyncAPI
-// routes, and presence is rejected even when the JSON value is zero.
+// rejectSyncTimingFields rejects async-only interval on an OpenAPI (sync)
+// target (RS.MAPI.28). Delay is shared by sync and async targets.
 func rejectSyncTimingFields(req *addExampleRequest) error {
-	if req.intervalSet || req.delaySet {
-		return fmt.Errorf("'interval' and 'delay' are only valid on an AsyncAPI target")
+	if req.intervalSet {
+		return fmt.Errorf("'interval' is only valid on an AsyncAPI target")
 	}
 	return nil
 }
@@ -236,12 +236,33 @@ func decodeAddExampleRequest(r *http.Request) (*addExampleRequest, error) {
 		return nil, fmt.Errorf("invalid JSON")
 	}
 	_, req.intervalSet = raw["interval"]
-	_, req.delaySet = raw["delay"]
+	if err := applyTimingAndDrop(raw, &req); err != nil {
+		return nil, err
+	}
 	if req.Response.Code == 0 || (req.Path == "" && req.Channel == "") {
 		return nil, fmt.Errorf("missing required fields")
 	}
 	req.Method = cmp.Or(req.Method, DefaultMethod)
 	return &req, nil
+}
+
+func applyTimingAndDrop(raw map[string]any, req *addExampleRequest) error {
+	if delayVal, ok := raw["delay"]; ok {
+		req.delaySet = true
+		ms, err := extensions.ParseDelay(delayVal)
+		if err != nil {
+			return fmt.Errorf("invalid delay: %w", err)
+		}
+		req.DelayMs = ms
+	}
+	if dropVal, ok := raw["drop"]; ok {
+		mode, err := extensions.ParseDrop(dropVal)
+		if err != nil {
+			return err
+		}
+		req.Drop = mode
+	}
+	return nil
 }
 
 // asyncExamplePlane is the single plane an AsyncAPI example is registered on.
@@ -330,8 +351,8 @@ func validateAsyncExampleRequest(mapping *RouteMapping, req *addExampleRequest) 
 	if req.Response.Code < 100 || req.Response.Code > 599 {
 		return fmt.Errorf("response.code %d is outside the valid HTTP status range 100..599", req.Response.Code)
 	}
-	if req.Delay < 0 || req.Delay > maxAsyncReplyDelayMs {
-		return fmt.Errorf("delay %d is outside the supported reply delay range 0..%d ms", req.Delay, maxAsyncReplyDelayMs)
+	if req.DelayMs < 0 || req.DelayMs > maxAsyncReplyDelayMs {
+		return fmt.Errorf("delay %d is outside the supported reply delay range 0..%d ms", req.DelayMs, maxAsyncReplyDelayMs)
 	}
 	return nil
 }
@@ -420,8 +441,8 @@ func (s *Server) registerAsyncRuntimeExample(w http.ResponseWriter, req *addExam
 	if req.Interval > 0 {
 		ext["x-mock-interval"] = req.Interval
 	}
-	if req.Delay > 0 {
-		ext["x-mock-delay"] = req.Delay
+	if req.delaySet {
+		ext["x-mock-delay"] = req.DelayMs
 	}
 	example := &loader.MessageExampleSpec{
 		Name:       "runtime-" + id,
@@ -446,8 +467,8 @@ func (s *Server) registerAsyncRuntimeExample(w http.ResponseWriter, req *addExam
 // registerDynamicExample stores a sync or async reply example in the example
 // registry and responds with its id.
 func (s *Server) registerDynamicExample(w http.ResponseWriter, req *addExampleRequest, mapping *RouteMapping) {
-	if mapping.Protocol != "" && (req.Delay < 0 || req.Delay > maxAsyncReplyDelayMs) {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("delay %d is outside the supported reply delay range 0..%d ms", req.Delay, maxAsyncReplyDelayMs))
+	if mapping.Protocol != "" && (req.DelayMs < 0 || req.DelayMs > maxAsyncReplyDelayMs) {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("delay %d is outside the supported reply delay range 0..%d ms", req.DelayMs, maxAsyncReplyDelayMs))
 		return
 	}
 	id := newExampleID("dynex")
@@ -456,7 +477,9 @@ func (s *Server) registerDynamicExample(w http.ResponseWriter, req *addExampleRe
 		once:       req.Once,
 		conditions: req.Conditions,
 		ttl:        req.TTL,
-		delay:      req.Delay,
+		delay:      req.DelayMs,
+		hasDelay:   req.delaySet,
+		drop:       req.Drop,
 	}
 	if req.TTL > 0 {
 		example.addedAt = time.Now()

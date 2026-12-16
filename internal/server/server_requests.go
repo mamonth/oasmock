@@ -470,6 +470,9 @@ func recordToAPIItem(rec RequestRecord) map[string]any {
 	if rec.ResolvedPath != "" && rec.ResolvedPath != rec.Path {
 		item["resolvedPath"] = rec.ResolvedPath
 	}
+	if rec.Delay > 0 {
+		item["delay"] = rec.Delay
+	}
 	return item
 }
 

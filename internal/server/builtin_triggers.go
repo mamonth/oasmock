@@ -66,7 +66,9 @@ func (s *Server) wireBuiltInHooks() {
 	}
 	for _, hub := range s.hubMgr.hubs {
 		hub.setHooks(hookSet)
-		hub.setExchangeRecorder(s.recordAsyncExchange)
+		hub.setExchangeRecorder(func(in InboundMessage, address string, status int, body []byte, meta exchangeMeta) {
+			s.recordAsyncExchange(in, address, status, body, meta)
+		})
 	}
 }
 

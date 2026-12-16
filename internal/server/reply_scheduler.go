@@ -48,6 +48,12 @@ func newReplyScheduler(maxPending int, onOverflow func()) *replyScheduler {
 	return s
 }
 
+// submitAction enqueues a transport-neutral action (write or drop) in match
+// order with the given delay in milliseconds.
+func (s *replyScheduler) submitAction(delayMs int, action func()) bool {
+	return s.submit(delayMs, action)
+}
+
 // submit enqueues write in match order with the given delay in milliseconds.
 // It returns false when the scheduler is closed or the pending queue is full
 // (overflow closes the connection via onOverflow and cancels pending writes).

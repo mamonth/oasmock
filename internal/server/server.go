@@ -68,6 +68,8 @@ type Server struct {
 	runtimeExamples  *runtimeExampleRegistry
 	channelPrefix    map[string]string
 	nextRequestID    atomic.Uint64
+	lifecycleCtx     context.Context
+	lifecycleCancel  context.CancelFunc
 }
 
 // normalizeConfig applies defaults to a server configuration. It is the single
@@ -131,6 +133,10 @@ func NewWithDependencies(config Config, schemas []SchemaInfo, deps Dependencies,
 // real event bus (nil driver), while in-package tests can inject a fake to
 // exercise the server's async-driving call sites without a live broker.
 func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies, driver asyncDriver, rpcConfig *loader.RpcConfig, rpcMappings []*loader.RpcRouteMapping) (*Server, error) {
+	if err := validateOpenAPISchemas(schemas); err != nil {
+		return nil, err
+	}
+
 	// Build route mappings
 	mappings, err := deps.RouteProvider.BuildRouteMappings(schemas)
 	if err != nil {
@@ -141,6 +147,7 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 	config = normalizeConfig(config)
 
 	registry := newExampleRegistry(config.Verbose)
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	s := &Server{
 		config:           config,
 		mappings:         mappings,
@@ -152,6 +159,11 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 		engine:           newExampleEngine(config, deps, registry),
 		rpcMappings:      rpcMappings,
 		protocolAdapters: defaultProtocolAdapters(config.WSKeepalive),
+		lifecycleCtx:     lifecycleCtx,
+		lifecycleCancel:  lifecycleCancel,
+	}
+	if httpAdapter, ok := s.protocolAdapters[asyncapi.ProtocolHTTP].(*httpProtocolAdapter); ok && httpAdapter != nil {
+		httpAdapter.lifecycleCtx = lifecycleCtx
 	}
 	s.hubMgr = newHubManager(s.engine, s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter), schemas)
 	s.manageStream = newManageStream(config.Verbose)
@@ -165,6 +177,7 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 			s.manageStream.broadcast(env)
 		})
 		s.eventDriver = bus
+		bus.setGlobalDelay(config.Delay)
 		bus.setOutboundRecorder(s.engine.recordOutbound)
 		if err := bus.registerEventSubscriptions(schemas); err != nil {
 			return nil, err
@@ -174,25 +187,8 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 	}
 	s.wireBuiltInHooks()
 
-	if rpcConfig != nil {
-		proto, err := newRpcProtocol(rpcConfig)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create RPC protocol: %w", err)
-		}
-
-		gwPath := rpcConfig.Gateway
-		for _, schema := range schemas {
-			gwPath = loader.PrefixPath(schema.Prefix, rpcConfig.Gateway)
-			break
-		}
-
-		procMap := make(map[string]*RouteMapping)
-		for i := range rpcMappings {
-			m := rpcMappings[i]
-			procMap[m.Procedure] = &m.RouteMapping
-		}
-		s.rpcHandler = NewRpcHandler(proto, procMap, s)
-		s.gatewayPath = gwPath
+	if err := s.setupRPCHandler(schemas, rpcConfig, rpcMappings); err != nil {
+		return nil, err
 	}
 
 	s.setupRouter()
@@ -203,6 +199,40 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 
 	s.registry.startSweep()
 	return s, nil
+}
+
+func (s *Server) setupRPCHandler(schemas []SchemaInfo, rpcConfig *loader.RpcConfig, rpcMappings []*loader.RpcRouteMapping) error {
+	if rpcConfig == nil {
+		return nil
+	}
+	proto, err := newRpcProtocol(rpcConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create RPC protocol: %w", err)
+	}
+	gwPath := rpcConfig.Gateway
+	if len(schemas) > 0 {
+		gwPath = loader.PrefixPath(schemas[0].Prefix, rpcConfig.Gateway)
+	}
+	procMap := make(map[string]*RouteMapping, len(rpcMappings))
+	for i := range rpcMappings {
+		m := rpcMappings[i]
+		procMap[m.Procedure] = &m.RouteMapping
+	}
+	s.rpcHandler = NewRpcHandler(proto, procMap, s)
+	s.gatewayPath = gwPath
+	return nil
+}
+
+func validateOpenAPISchemas(schemas []SchemaInfo) error {
+	for _, schema := range schemas {
+		if schema.Kind != loader.KindOpenAPI {
+			continue
+		}
+		if err := loader.ValidateOpenAPIExampleExtensions(schema.Spec); err != nil {
+			return fmt.Errorf("invalid OpenAPI schema: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Server) Start() error {
@@ -259,6 +289,9 @@ func (s *Server) BoundPort() int {
 // Shutdown gracefully shuts down the server. It is idempotent: subsequent
 // calls are no-ops that return the result of the first shutdown.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.lifecycleCancel != nil {
+		s.lifecycleCancel()
+	}
 	s.registry.stopSweep()
 	if s.eventDriver != nil {
 		s.eventDriver.shutdown()

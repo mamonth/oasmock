@@ -88,7 +88,7 @@ An AsyncAPI message example (or a `POST /_mock/examples` async target) is routed
 | `{$connection.*}`-only or literal-only conditions (no closed context template; unclosed `{$` text is literal) | rejected |
 | any closed `{$connection.*}` template on an HTTP target | rejected |
 | `response.code` outside 100..599 on an AsyncAPI target | rejected |
-| reply `delay`/`x-mock-delay` outside 0..86400000 ms, negative, or fractional | rejected |
+| `delay`/`x-mock-delay` outside 0..86400000 ms, negative, unparseable, or fractional JSON number | rejected (duration strings are rounded to whole ms) |
 | `{$event.name}` identity value containing any closed `{$...}` template (whole or embedded) | rejected |
 
 All condition operand forms are valid operands — literal strings, embedded-template strings, whole-string expressions, non-string JSON scalars, and JSON-schema objects. Operand shape never causes rejection by itself; the table's rejections are trigger/plane/identity constraints.
@@ -99,7 +99,8 @@ Reply conditions expose `{$request.*}` (query, cookies, headers, path, parsed JS
 
 - `once` is consumed atomically at match time, globally across connections and for both dynamic and static reply examples (concurrent requests cannot both consume one example). Consumption happens before rendering/scheduling; render errors, HTTP cancellation, or disconnect keep it consumed. Non-matching/condition-failure evaluations do not consume it.
 - `ttl` is measured from registration and checked at match time; a matched example completes its delayed write even if TTL expires during the delay. `DELETE /_mock/examples/{id}` removes the example and its once marker.
-- `delay` renders payload and headers at match time (so later state changes do not alter them) and delays only the transport write. Dynamic HTTP replies apply validated `response.code` and fresh rendered `response.headers` per match; a user `Content-Type` wins case-insensitively over the adapter default `application/json`. WS/SignalR replies accept and validate `response.code`/`response.headers` but ignore them; the frame/result is the rendered `response.body`.
+- `delay` renders payload and headers at match time (so later state changes do not alter them) and delays only the transport write. A declared local delay (including explicit `0`) overrides the server-wide `--delay`; absent local delay falls back to `--delay`. Dynamic HTTP replies apply validated `response.code` and fresh rendered `response.headers` per match; a user `Content-Type` wins case-insensitively over the adapter default `application/json`. WS/SignalR replies accept and validate `response.code`/`response.headers` but ignore them; the frame/result is the rendered `response.body`.
+- Reply/response examples may declare `drop: reset | close` (management top-level `drop` or spec `x-mock-drop`). Delay runs before drop; drop suppresses status, headers, and body. `reset` aborts the connection without a close frame; `close` performs a clean close (HTTP FIN, WS close frame code 1000). Drop is rejected on emission examples (`{$event.*}` / `x-mock-interval`).
 - A `receive` channel's WS connect snapshot is emission: conditioned dynamic reply examples do not replace it, while unconditional dynamic examples retain the legacy snapshot override. Inbound frames on `action: receive` channels still use the reply path.
 - WS/SignalR reply writes use one per-connection FIFO scheduler (delayed replies, zero-delay replies, acks, and error frames cannot overtake each other) without blocking the read loop. Pending writes are capped at 1024 per connection; exceeding the cap closes the connection with WebSocket close code 1013 and reason `reply queue full` and cancels pending timers. Pending writes are also cancelled on disconnect and server shutdown.
 - HTTP replies wait on a timer honoring request-context cancellation and skip writing if the client cancels before the write starts.
@@ -122,7 +123,7 @@ examples:
     x-mock-interval: 1000
 ```
 
-- `x-mock-delay`: integer milliseconds (default 0) delaying emission after an event fire, or delaying a send-reply write after its match. Reply payloads/headers are rendered at match time; only the write is delayed.
+- `x-mock-delay`: integer milliseconds or a Go duration string (`1500ms`, `2s`, `1m`; rounded to nearest whole ms; default 0) delaying emission after an event fire, an OpenAPI/RPC response, or a send-reply write after its match. Reply payloads/headers are rendered at match time; only the write is delayed. A declared local delay overrides the global `--delay` (including explicit 0). Global delay defaults to 0 and applies to mocked responses/pushes only, never to management endpoints.
 
 ```yaml
 examples:
@@ -134,11 +135,15 @@ examples:
     x-mock-delay: 150
 ```
 
-Timing values are integer milliseconds: fractional values (e.g. `x-mock-interval: 2.5` or `x-mock-delay: 2.5`) are rejected at load instead of being silently truncated; negative values are rejected. Reply delays are bounded to `0..86400000` ms (24 hours) and values above that bound are rejected at load/registration with a clear error. Periodically driven examples honor `x-mock-skip` like every other example and are not emitted while it is set.
+`x-mock-interval` values are integer milliseconds and fractional values are rejected at load. `x-mock-delay` accepts integer milliseconds or duration strings rounded to whole milliseconds; fractional JSON numbers (e.g. `x-mock-delay: 2.5`), negative/unparseable values, and values above `86400000` ms (24 hours) are rejected at load/registration. Periodically driven examples honor `x-mock-skip` like every other example and are not emitted while it is set.
+
+`x-mock-drop` accepts `reset` or `close` on reply/response examples (OpenAPI responses, AsyncAPI replies, RPC); unknown values and drop on emission/periodic examples are rejected at load/registration. Delay runs before drop; drop suppresses status, headers, and body. `hang`/`hangMs` and request-stream events remain out of scope.
+
+The global `--delay` setting is the base delay for every mocked response and push (HTTP, WS, SignalR, event/periodic emission, RPC), is overridden by a declared local delay in either direction (including explicit zero), and never applies to management endpoints. RPC batches wait the maximum effective delay across their calls.
 
 ### Runtime conditions and timing (management API)
 
-`POST /_mock/examples` mirrors the extensions for AsyncAPI targets with `conditions`, `interval` and `delay` fields; the same classification and delivery rules apply. See `api/openapi.yaml`.
+`POST /_mock/examples` mirrors the extensions with `conditions`, `interval`, `delay` and `drop` fields. `delay` accepts integer milliseconds or a duration string and is valid for both sync and async targets; `drop` is `reset|close` on reply/response examples and rejected on emission examples. The same classification, validation, override, and delivery rules apply. See `api/openapi.yaml`.
 
 > **Not idempotent**: every successful `POST /_mock/examples` registers a distinct example (and, for interval targets, a separate delivery job). Re-sending a request after a lost response creates a second subscription; keep the returned `id` and stop an interval example with `DELETE /_mock/examples/{id}`.
 

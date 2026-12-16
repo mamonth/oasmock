@@ -72,7 +72,7 @@ func (s *Server) handleAsyncMessage(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-time.After(time.Duration(req.Delay) * time.Millisecond):
 			}
-			s.pushToChannel(req.Channel, req.ConnectionID, payload)
+			s.pushToChannel(req.Channel, req.ConnectionID, payload, req.Delay)
 		}()
 	} else {
 		s.pushToChannel(req.Channel, req.ConnectionID, payload)
@@ -150,13 +150,17 @@ func (s *Server) hasConnection(id string) bool {
 // event-delivery pipeline instead of re-implementing the registry writes. A
 // connection id targets one consumer; otherwise the payload is broadcast to
 // every SignalR open-stream and raw ws consumer of the channel.
-func (s *Server) pushToChannel(channel, connectionID string, payload []byte) {
+func (s *Server) pushToChannel(channel, connectionID string, payload []byte, delays ...int) {
+	delayMs := 0
+	if len(delays) > 0 {
+		delayMs = delays[0]
+	}
 	if connectionID != "" {
 		for _, candidate := range s.hubMgr.Candidates(channel) {
 			if candidate.ConnectionID != connectionID {
 				continue
 			}
-			s.engine.recordOutbound(candidate.Protocol, channel, payload)
+			s.engine.recordOutbound(candidate.Protocol, channel, payload, delayMs)
 			s.hubMgr.PushTo(candidate, channel, payload)
 			return
 		}
@@ -166,7 +170,7 @@ func (s *Server) pushToChannel(channel, connectionID string, payload []byte) {
 	s.hubMgr.SignalRPush(channel, payload)
 	s.hubMgr.WSBroadcast(channel, payload)
 	for _, candidate := range candidates {
-		s.engine.recordOutbound(candidate.Protocol, channel, payload)
+		s.engine.recordOutbound(candidate.Protocol, channel, payload, delayMs)
 	}
 }
 

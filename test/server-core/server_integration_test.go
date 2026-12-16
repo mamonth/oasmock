@@ -565,8 +565,9 @@ func TestServerDefaultDelay(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	elapsed := time.Since(start)
 	assert.Equal(t, 200, resp.StatusCode, "expected status 200")
-	// Default delay is 100ms per mock.go defaultDelay; we expect response within 200ms (allowing for overhead)
-	assert.Less(t, elapsed, 200*time.Millisecond, "response should be within 200ms with default delay")
+	// Global delay defaults to 0ms; a local request should complete without
+	// introduced delay (allowing only small process/network overhead).
+	assert.Less(t, elapsed, 100*time.Millisecond, "response should be immediate with default delay 0")
 
 	// Check for any errors from the server process
 	select {
@@ -609,10 +610,9 @@ func TestServerCustomDelay(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	elapsed := time.Since(start)
 	assert.Equal(t, 200, resp.StatusCode, "expected status 200")
-	// Should be at least 500ms (allowing some tolerance)
-	assert.GreaterOrEqual(t, elapsed, 450*time.Millisecond, "response delay should be at least 450ms")
-	// Should not be extremely long (max 1 second)
-	assert.Less(t, elapsed, 1*time.Second, "response delay should be less than 1 second")
+	// Should be approximately 500ms with a tighter tolerance band.
+	assert.GreaterOrEqual(t, elapsed, 480*time.Millisecond, "response delay should be at least 480ms")
+	assert.Less(t, elapsed, 800*time.Millisecond, "response delay should complete well before 800ms")
 
 	// Check for any errors from the server process
 	select {

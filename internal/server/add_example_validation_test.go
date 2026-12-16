@@ -92,13 +92,13 @@ func TestAddExampleValidation_AsyncFieldsOnSyncedPath(t *testing.T) {
 }
 
 /*
-Scenario: Zero and negative async-only timing fields on a sync target are rejected
-Given an OpenAPI route and a POST body that includes interval or delay with
-zero or negative values
+Scenario: Invalid timing fields on a sync target are rejected
+Given an OpenAPI route and a POST body that includes a negative delay or an
+invalid interval
 When /_mock/examples is invoked
 Then the server responds with HTTP 400 and registers nothing
 
-Related spec scenarios: RS.MAPI.28, RS.MAPI.29
+Related spec scenarios: RS.MAPI.28, RS.MAPI.29, RS.MAPI.82
 */
 func TestAddExampleValidation_SyncTimingPresenceRejected(t *testing.T) {
 	t.Parallel()
@@ -110,7 +110,6 @@ func TestAddExampleValidation_SyncTimingPresenceRejected(t *testing.T) {
 	defer ts.Close() //nolint:errcheck
 
 	bodies := []string{
-		`{"path":"/validate","method":"POST","delay":0,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
 		`{"path":"/validate","method":"POST","delay":-1,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
 		`{"path":"/validate","method":"POST","interval":0,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,
 		`{"path":"/validate","method":"POST","interval":-5,"response":{"code":200,"body":{"kind":"ok","count":1}}}`,

@@ -121,7 +121,7 @@ func TestSignalRHub_RecordsInvocation(t *testing.T) {
 
 	var got InboundMessage
 	var gotAddress string
-	hub.setExchangeRecorder(func(in InboundMessage, address string, status int, responseBody []byte) {
+	hub.setExchangeRecorder(func(in InboundMessage, address string, status int, responseBody []byte, meta exchangeMeta) {
 		got = in
 		gotAddress = address
 	})
@@ -166,13 +166,13 @@ func TestMessageDelivery_RecordsOutboundPushes(t *testing.T) {
 	delivery := newMessageDelivery(&stubMessageRenderer{}, bus, false)
 
 	var recorded []string
-	delivery.setOutboundRecorder(func(protocol, address string, payload []byte) {
+	delivery.setOutboundRecorder(func(protocol, address string, payload []byte, delayMs ...int) {
 		recorded = append(recorded, protocol+"@"+address)
 	})
 
 	delivery.deliverPeriodic("/alerts", "", &loader.MessageExampleSpec{
 		Payload: map[string]any{"level": "info"},
-	}, "event:interval:/alerts")
+	}, "event:interval:/alerts", 0, false)
 
 	assert.ElementsMatch(t, []string{"ws@/alerts", "signalr@/alerts"}, recorded)
 }

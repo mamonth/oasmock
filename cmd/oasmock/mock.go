@@ -24,7 +24,7 @@ import (
 const (
 	defaultPort    = 19191
 	defaultTLSPort = 8443
-	defaultDelay   = 100 // milliseconds
+	defaultDelay   = 0 // milliseconds
 	minPort        = 1
 	maxPort        = 65535
 )

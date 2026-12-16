@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,93 @@ operations:
     channel:
       $ref: '#/channels/alerts'
 `
+
+const managementFireDelayDoc = `asyncapi: 3.0.0
+info:
+  title: Alerts
+  version: 1.0.0
+channels:
+  alerts:
+    address: /alerts
+    bindings:
+      ws:
+        method: GET
+    messages:
+      alertMsg:
+        examples:
+          - name: ex1
+            payload:
+              level: "{$event.level}"
+            x-mock-match:
+              '{$event.name}': "levelUp"
+          - name: locallyDelayed
+            payload:
+              delayed: true
+            x-mock-delay: "50ms"
+            x-mock-match:
+              '{$event.name}': "localDelay"
+operations:
+  receiveAlerts:
+    action: receive
+    channel:
+      $ref: '#/channels/alerts'
+`
+
+/*
+Scenario: Management fire-event ignores global delay while honoring local and request delays
+Given a server with a 200ms global delay and event examples with and without local delay
+When a client fires events through POST /_mock/events with a connected consumer
+Then delivery does not wait the global delay, local x-mock-delay still applies, and an
+explicit request delay is added without the global base
+
+Related spec scenarios: RS.AMG.33, RS.EVT.27, RS.EVT.28
+*/
+func TestFireEventEndpoint_IgnoresGlobalDelay(t *testing.T) {
+	t.Parallel()
+
+	doc, err := asyncapi.Parse([]byte(managementFireDelayDoc))
+	require.NoError(t, err)
+	srv, err := New(Config{
+		Delay:            200 * time.Millisecond,
+		HistorySize:      DefaultHistorySize,
+		EnableControlAPI: true,
+	}, []loader.SchemaInfo{{Kind: loader.KindAsyncAPI, Async: doc, Prefix: ""}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close() //nolint:errcheck
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/alerts", nil)
+	require.NoError(t, err)
+	defer conn.Close() //nolint:errcheck
+
+	fire := func(body string) (time.Duration, map[string]any) {
+		start := time.Now()
+		resp, err := http.Post(ts.URL+"/_mock/events", "application/json", strings.NewReader(body))
+		require.NoError(t, err)
+		defer resp.Body.Close() //nolint:errcheck
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, msg, err := conn.ReadMessage()
+		require.NoError(t, err)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(msg, &payload))
+		return time.Since(start), payload
+	}
+
+	elapsed, payload := fire(`{"name":"levelUp","payload":{"level":"warn"}}`)
+	assert.Equal(t, "warn", payload["level"])
+	assert.Less(t, elapsed, 100*time.Millisecond, "management fire must not add global delay")
+
+	elapsed, _ = fire(`{"name":"levelUp","payload":{"level":"warn"},"delay":80}`)
+	assert.GreaterOrEqual(t, elapsed, 60*time.Millisecond, "explicit request delay must be honored")
+	assert.Less(t, elapsed, 180*time.Millisecond, "request delay must not be supplemented by global delay")
+
+	elapsed, payload = fire(`{"name":"localDelay","payload":{}}`)
+	assert.Equal(t, true, payload["delayed"])
+	assert.GreaterOrEqual(t, elapsed, 35*time.Millisecond, "local x-mock-delay must still apply")
+	assert.Less(t, elapsed, 130*time.Millisecond, "local delay must replace, not add to, global delay")
+}
 
 /*
 Scenario: Firing an event via the management endpoint delivers to consumers

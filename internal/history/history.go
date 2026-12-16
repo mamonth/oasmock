@@ -29,8 +29,11 @@ type RequestRecord struct {
 	Body         []byte      `json:"body,omitempty"`
 	// ParsedBody is the typed request-body parse captured during handling. It
 	// is not serialized directly; history output derives from it.
-	ParsedBody any             `json:"-"`
-	Response   *ResponseRecord `json:"response,omitempty"`
+	ParsedBody any `json:"-"`
+	// Delay is the effective delay in milliseconds applied before the response
+	// or push was emitted (0 when none).
+	Delay    int             `json:"delay,omitempty"`
+	Response *ResponseRecord `json:"response,omitempty"`
 }
 
 // ResponseRecord captures details of the HTTP response.

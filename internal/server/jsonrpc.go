@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/loader"
 )
 
@@ -58,19 +60,10 @@ func (h *RpcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pathParamsCache := make(map[string]map[string]string)
 	results := make([]json.RawMessage, 0, len(entries))
-	var singleStatusCode int
-	var singleHeaders map[string]string
-	for _, entry := range entries {
-		if entry.Error != nil {
-			results = append(results, json.RawMessage(h.protocol.ErrorResponse(entry.Error.Code, codeMessage(entry.Error.Code), entry.Error.ID)))
-			continue
-		}
-		if sc, headers := h.handleCall(entry.Call, r, pathParamsCache, &results); sc != 0 {
-			singleStatusCode = sc
-			singleHeaders = headers
-		}
+	singleStatusCode, singleHeaders, maxDelayMs, drop := h.processEntries(entries, r, &results)
+	if !h.waitAndDrop(w, r, maxDelayMs, drop) {
+		return
 	}
 
 	if isBatch {
@@ -119,6 +112,54 @@ func (h *RpcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeBody(w, results[0])
 }
 
+func (h *RpcHandler) processEntries(entries []RpcEntry, r *http.Request, results *[]json.RawMessage) (int, map[string]string, int, extensions.DropMode) {
+	pathParamsCache := make(map[string]map[string]string)
+	var singleStatusCode int
+	var singleHeaders map[string]string
+	var maxDelayMs int
+	var drop extensions.DropMode
+	for _, entry := range entries {
+		if entry.Error != nil {
+			*results = append(*results, json.RawMessage(h.protocol.ErrorResponse(entry.Error.Code, codeMessage(entry.Error.Code), entry.Error.ID)))
+			continue
+		}
+		sc, headers, delayMs, callDrop := h.handleCall(entry.Call, r, pathParamsCache, results)
+		if sc != 0 {
+			singleStatusCode = sc
+			singleHeaders = headers
+		}
+		maxDelayMs = max(maxDelayMs, delayMs)
+		drop = strongerDrop(drop, callDrop)
+	}
+	return singleStatusCode, singleHeaders, maxDelayMs, drop
+}
+
+func strongerDrop(current, candidate extensions.DropMode) extensions.DropMode {
+	if candidate == extensions.DropReset || (candidate == extensions.DropClose && current == extensions.DropNone) {
+		return candidate
+	}
+	return current
+}
+
+func (h *RpcHandler) waitAndDrop(w http.ResponseWriter, r *http.Request, delayMs int, drop extensions.DropMode) bool {
+	var lifecycle context.Context
+	if h.server != nil {
+		lifecycle = h.server.lifecycleCtx
+	}
+	if cell := requestBodyCellFrom(r.Context()); cell != nil {
+		cell.delayMs = delayMs
+		cell.drop = drop
+	}
+	if !waitForDelay(r.Context(), lifecycle, delayMs) {
+		return false
+	}
+	if drop != extensions.DropNone {
+		executeHTTPDrop(w, drop)
+		return false
+	}
+	return true
+}
+
 // codeMessage maps a JSON-RPC error code to its standard message.
 func codeMessage(code int) string {
 	switch code {
@@ -150,16 +191,16 @@ func isBatchRequest(body []byte) bool {
 // It returns the mocked status code and response headers of a successful call
 // (0 and nil for notifications and errors); the single-call path surfaces the
 // mocked status only through the X-Mock-Status header and responds HTTP 200.
-func (h *RpcHandler) handleCall(call *RpcCall, r *http.Request, pathParamsCache map[string]map[string]string, results *[]json.RawMessage) (int, map[string]string) {
+func (h *RpcHandler) handleCall(call *RpcCall, r *http.Request, pathParamsCache map[string]map[string]string, results *[]json.RawMessage) (int, map[string]string, int, extensions.DropMode) {
 	if call == nil {
-		return 0, nil
+		return 0, nil, 0, extensions.DropNone
 	}
 	mapping, ok := h.procedureMap[call.Procedure]
 	if !ok {
 		if call.HasID {
 			*results = append(*results, json.RawMessage(h.protocol.ErrorResponse(-32601, "Method not found", call.ID)))
 		}
-		return 0, nil
+		return 0, nil, 0, extensions.DropNone
 	}
 
 	// Path parameters are extracted per procedure from the request against the
@@ -176,16 +217,16 @@ func (h *RpcHandler) handleCall(call *RpcCall, r *http.Request, pathParamsCache 
 		if err != nil {
 			slog.Debug("RPC notification pipeline error", "procedure", call.Procedure, "err", err)
 		}
-		return 0, nil
+		return 0, nil, 0, extensions.DropNone
 	}
 
 	res, err := h.server.selectAndGenerateResponse(r, mapping, pathParams, call.Raw)
 	if err != nil {
 		*results = append(*results, json.RawMessage(h.protocol.ErrorResponse(-32603, "Internal error", call.ID)))
-		return 0, nil
+		return 0, nil, 0, extensions.DropNone
 	}
 	*results = append(*results, json.RawMessage(res.body))
-	return res.statusCode, res.headers
+	return res.statusCode, res.headers, res.delayMs, res.drop
 }
 
 func newRpcProtocol(cfg *loader.RpcConfig) (RpcProtocol, error) {

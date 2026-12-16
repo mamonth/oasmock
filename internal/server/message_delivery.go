@@ -29,23 +29,24 @@ type messageDelivery struct {
 	observer func(env manageEnvelope)
 	// recordOutbound, when set, records each delivered server-initiated push in
 	// request history with direction="out" (RS.ATM.20).
-	recordOutbound func(protocol, address string, payload []byte)
+	recordOutbound func(protocol, address string, payload []byte, delayMs ...int)
 	// done is closed on shutdown so pending delayed emissions no longer run.
-	done    chan struct{}
-	stopOne sync.Once
+	done        chan struct{}
+	stopOne     sync.Once
+	globalDelay time.Duration
 }
 
 // setOutboundRecorder installs the outbound-push history recorder.
-func (d *messageDelivery) setOutboundRecorder(record func(protocol, address string, payload []byte)) {
+func (d *messageDelivery) setOutboundRecorder(record func(protocol, address string, payload []byte, delayMs ...int)) {
 	d.recordOutbound = record
 }
 
 // recordPush records a delivered outbound push, if a recorder is installed.
-func (d *messageDelivery) recordPush(protocol, address string, payload []byte) {
+func (d *messageDelivery) recordPush(protocol, address string, payload []byte, delayMs int) {
 	if d.recordOutbound == nil {
 		return
 	}
-	d.recordOutbound(protocol, address, payload)
+	d.recordOutbound(protocol, address, payload, delayMs)
 }
 
 // newMessageDelivery wires a delivery engine over a renderer and consumer bus.
@@ -85,7 +86,14 @@ func (d *messageDelivery) shutdown() {
 
 // deliver delivers an event payload to a subscription's consumers (broadcast).
 func (d *messageDelivery) deliver(sub eventbus.ChannelSubscription, payload map[string]any) {
-	d.deliverTo(sub, payload, nil)
+	d.deliverTo(sub, payload, nil, 0, d.globalDelay, 0)
+}
+
+// deliverManagement delivers an event fired through the management API: the
+// matched example's local x-mock-delay and the explicit request delay still
+// apply, but the server-wide --delay base is suppressed (RS.AMG.33, design D6).
+func (d *messageDelivery) deliverManagement(sub eventbus.ChannelSubscription, payload map[string]any, requestDelayMs int) {
+	d.deliverTo(sub, payload, nil, 0, 0, requestDelayMs)
 }
 
 // deliverTargeted delivers a built-in event to a single candidate connection.
@@ -93,27 +101,22 @@ func (d *messageDelivery) deliver(sub eventbus.ChannelSubscription, payload map[
 // with no connection conditions the message is pushed to the recipient alone
 // (RS.EVT.24, RS.EXT.26).
 func (d *messageDelivery) deliverTargeted(sub eventbus.ChannelSubscription, payload map[string]any, recipient ConsumerInfo) {
-	d.deliverTo(sub, payload, &recipient)
+	d.deliverTo(sub, payload, &recipient, 0, d.globalDelay, 0)
 }
 
 // deliverTo runs the shared delayed-emission + delivery pipeline for a
 // subscription. When target is non-nil, delivery is restricted to that single
-// candidate (built-in connect recipient).
-func (d *messageDelivery) deliverTo(sub eventbus.ChannelSubscription, payload map[string]any, target *ConsumerInfo) {
+// candidate (built-in connect recipient). baseDelay is the global delay base
+// for this delivery (0 suppresses it) and extraDelayMs is an additional
+// request-scoped delay (management fire).
+func (d *messageDelivery) deliverTo(sub eventbus.ChannelSubscription, payload map[string]any, target *ConsumerInfo, appliedDelay int, baseDelay time.Duration, extraDelayMs int) {
 	if len(sub.Messages) == 0 {
 		return
 	}
-	if sub.Delay > 0 {
-		ms := sub.Delay
+	if delayMs := effectiveDelayMs(baseDelay, sub.Delay, sub.HasDelay) + extraDelayMs; delayMs > 0 {
 		sub.Delay = 0
-		go func() {
-			select {
-			case <-d.done:
-				return
-			case <-time.After(time.Duration(ms) * time.Millisecond):
-			}
-			d.deliverTo(sub, payload, target)
-		}()
+		sub.HasDelay = true
+		d.scheduleDelayed(delayMs, func() { d.deliverTo(sub, payload, target, appliedDelay+delayMs, 0, 0) })
 		return
 	}
 	deliverable := sub.Messages[0]
@@ -122,7 +125,7 @@ func (d *messageDelivery) deliverTo(sub eventbus.ChannelSubscription, payload ma
 	eventName := sub.Event
 	opID := "event:" + cmp.Or(eventName, eventbus.AnyEventIdentity) + ":" + addr
 
-	d.deliverExample(sub, deliverable.Spec.Examples, addr, prefix, eventName, payload, opID, target)
+	d.deliverExample(sub, deliverable.Spec.Examples, addr, prefix, eventName, payload, opID, target, appliedDelay)
 }
 
 // stateEnvEvaluator wires the fixed state and environment sources shared by
@@ -184,7 +187,7 @@ func (d *messageDelivery) evaluateConnectionBucket(bucket extensions.ParamsMatch
 // paths that are inherent to the two-phase delivery design (design D6).
 //
 //nolint:gocyclo // intentional two-phase recipient-partition pipeline
-func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examples []*loader.MessageExampleSpec, addr, prefix, eventName string, payload map[string]any, opID string, target *ConsumerInfo) {
+func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examples []*loader.MessageExampleSpec, addr, prefix, eventName string, payload map[string]any, opID string, target *ConsumerInfo, appliedDelay int) {
 	// Fixed (non-connection) sources evaluated once per emission.
 	state := d.renderer.NewStateSource(prefix)
 	env := d.renderer.NewEnvSource()
@@ -216,7 +219,7 @@ func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examp
 				continue
 			}
 			d.notifyPush(addr, target.ConnectionID, body)
-			d.recordPush(target.Protocol, addr, body)
+			d.recordPush(target.Protocol, addr, body, appliedDelay)
 			d.bus.PushTo(*target, addr, body)
 			continue
 		}
@@ -226,7 +229,7 @@ func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examp
 			d.notifyPush(addr, "", body)
 			d.bus.SignalRPush(addr, body)
 			d.bus.WSBroadcast(addr, body)
-			d.recordBroadcast(addr, body)
+			d.recordBroadcast(addr, body, appliedDelay)
 			continue
 		}
 		// Per-connection partition: evaluate the connection bucket against each
@@ -237,15 +240,24 @@ func (d *messageDelivery) deliverExample(sub eventbus.ChannelSubscription, examp
 				continue
 			}
 			d.notifyPush(addr, candidate.ConnectionID, body)
-			d.recordPush(candidate.Protocol, addr, body)
+			d.recordPush(candidate.Protocol, addr, body, appliedDelay)
 			d.bus.PushTo(candidate, addr, body)
 		}
 	}
 }
 
 // deliverPeriodic renders a periodically driven example against current state
-// and environment and broadcasts it to the channel's consumers.
-func (d *messageDelivery) deliverPeriodic(address, prefix string, spec *loader.MessageExampleSpec, opID string) {
+// and environment and broadcasts it to the channel's consumers after the
+// effective delay.
+func (d *messageDelivery) deliverPeriodic(address, prefix string, spec *loader.MessageExampleSpec, opID string, localDelayMs int, hasLocal bool) {
+	if delayMs := effectiveDelayMs(d.globalDelay, localDelayMs, hasLocal); delayMs > 0 {
+		d.scheduleDelayed(delayMs, func() { d.deliverPeriodicNow(address, prefix, spec, opID, delayMs) })
+		return
+	}
+	d.deliverPeriodicNow(address, prefix, spec, opID, 0)
+}
+
+func (d *messageDelivery) deliverPeriodicNow(address, prefix string, spec *loader.MessageExampleSpec, opID string, appliedDelay int) {
 	view := &MessageExampleView{spec: spec}
 	body := d.renderExample(view, d.stateEnvEvaluator(prefix), prefix, opID)
 	if body == nil {
@@ -254,14 +266,28 @@ func (d *messageDelivery) deliverPeriodic(address, prefix string, spec *loader.M
 	d.notifyPush(address, "", body)
 	d.bus.SignalRPush(address, body)
 	d.bus.WSBroadcast(address, body)
-	d.recordBroadcast(address, body)
+	d.recordBroadcast(address, body, appliedDelay)
+}
+
+// scheduleDelayed runs fn after delayMs unless the delivery engine shuts down.
+func (d *messageDelivery) scheduleDelayed(delayMs int, fn func()) {
+	go func() {
+		timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-d.done:
+			return
+		case <-timer.C:
+			fn()
+		}
+	}()
 }
 
 // recordBroadcast records one outbound push per consumer transport reached by
 // a broadcast delivery.
-func (d *messageDelivery) recordBroadcast(address string, body []byte) {
+func (d *messageDelivery) recordBroadcast(address string, body []byte, delayMs int) {
 	for _, candidate := range d.bus.Candidates(address) {
-		d.recordPush(candidate.Protocol, address, body)
+		d.recordPush(candidate.Protocol, address, body, delayMs)
 	}
 }
 

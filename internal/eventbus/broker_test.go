@@ -150,6 +150,52 @@ func TestBroker_FireImmediate(t *testing.T) {
 }
 
 /*
+Scenario: Per-fire deliverer overrides the broker default
+Given a broker with a default deliverer and a second deliverer passed to FireWith
+When FireWith is called with a delay
+Then only the override deliverer receives the subscription while Fire keeps the default
+
+Related spec scenarios: RS.AMG.33
+*/
+func TestBroker_FireWithOverrideDeliverer(t *testing.T) {
+	t.Parallel()
+
+	defaultDelivered := make(chan string, 1)
+	overrideDelivered := make(chan string, 1)
+	broker := NewBroker(func(sub ChannelSubscription, payload map[string]any) {
+		defaultDelivered <- sub.Address
+	})
+	broker.AddSubscriptions("/v1", []ChannelSubscription{
+		{Address: "/v1/alerts", Event: "orderCreated"},
+	})
+
+	broker.FireWith("orderCreated", map[string]any{"id": "1"}, "/v1", false, &DelaySchedule{Ms: 10},
+		func(sub ChannelSubscription, payload map[string]any) {
+			overrideDelivered <- sub.Address
+		})
+
+	select {
+	case addr := <-overrideDelivered:
+		assert.Equal(t, "/v1/alerts", addr)
+	case <-time.After(time.Second):
+		t.Fatal("expected override deliverer to receive delivery")
+	}
+	select {
+	case addr := <-defaultDelivered:
+		t.Fatalf("default deliverer must not run for FireWith, got %s", addr)
+	default:
+	}
+
+	broker.Fire("orderCreated", map[string]any{"id": "2"}, "/v1", false, nil)
+	select {
+	case addr := <-defaultDelivered:
+		assert.Equal(t, "/v1/alerts", addr)
+	case <-time.After(time.Second):
+		t.Fatal("expected default deliverer to receive Fire delivery")
+	}
+}
+
+/*
 Scenario: Match-identified examples resolve only for their schema
 Given a broker with an event-driven example registered under identity + schema
 When resolveSubscribers is called for a schema-local match fire in the same schema

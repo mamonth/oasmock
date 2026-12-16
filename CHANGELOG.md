@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The schedule 410 stubs `POST /_mock/ws/schedule` and `DELETE /_mock/ws/schedule/{pushId}`
 - The `x-send-events` extension mapping shim — a message example is classified solely by its `x-mock-match`/`x-mock-interval`/reply trigger; a spec still carrying the key loads without error and the key is silently ignored
 
+### Changed
+- Global `--delay` now defaults to `0 ms`, applies to every mocked response/push (HTTP, WS, SignalR, event/periodic emissions, RPC) as a base value, is overridden by a declared local delay in either direction (including explicit `0`), and no longer applies to sync or async management endpoints; RPC batches wait the maximum effective delay across calls.
+- `x-mock-delay` and management `delay` accept Go duration strings (`1500ms`, `2s`, `1m`) rounded to whole milliseconds in addition to integer milliseconds; `delay` works on sync OpenAPI/RPC examples too. Reply/response examples support `x-mock-drop` / top-level `drop` (`reset|close`), with delay running before drop and drop suppressing status/headers/body.
+- Request history items expose `delay` (ms) when applied and record `responseCode: 0` for dropped exchanges; no `durationMs`/`responseWritten`/`drop` fields are added and request-stream remains out of scope.
+
 ### Fixed
 - `x-mock-delay` now actually delays an async emission and a send-reply write (it was parsed but never applied); a `connect` welcome honors it too
 - Dynamic example rendering no longer mutates or leaks stored response headers across requests (fresh rendered header map per match)
