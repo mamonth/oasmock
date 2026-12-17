@@ -232,6 +232,7 @@ def _parse_spec_file(
     seen_requirements: Dict[str, int] = {}
 
     current_requirement: Optional[Tuple[str, int, int]] = None
+    delta_section: Optional[str] = None
 
     def finish_requirement() -> None:
         nonlocal current_requirement
@@ -249,6 +250,15 @@ def _parse_spec_file(
 
     for line_number, line in enumerate(lines, 1):
         stripped = line.strip()
+
+        if source == "change":
+            section_match = re.match(
+                r"^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$",
+                stripped,
+            )
+            if section_match:
+                delta_section = section_match.group(1)
+                continue
 
         if stripped.startswith("### Requirement"):
             match = REQUIREMENT_HEADER_RE.match(stripped)
@@ -337,6 +347,12 @@ def _parse_spec_file(
 
             if scenario_id in scenarios:
                 previous = scenarios[scenario_id]
+                if (
+                    source == "change"
+                    and delta_section == "MODIFIED"
+                    and previous.source == "spec"
+                ):
+                    continue
                 errors.append(
                     Issue(
                         f"duplicate scenario id {scenario_id} "

@@ -1,10 +1,7 @@
 package server
 
 import (
-	"fmt"
 	"log/slog"
-	"maps"
-	"strconv"
 
 	"github.com/mamonth/oasmock/internal/runtime"
 )
@@ -13,33 +10,8 @@ import (
 // State mutation (x-mock-set-state)
 // ---------------------------------------------------------------------------
 
-// Operator names recognized inside an x-mock-set-state value map.
-const (
-	opAppend    = "append"
-	opMerge     = "merge"
-	opIncrement = "increment"
-	opValue     = "value"
-)
-
-// stateOperatorOrder is the fixed precedence of operators in one value map
-// (append < merge < increment < value). Go maps do not preserve document order,
-// so "last present wins" must be expressed as a fixed order.
-var stateOperatorOrder = []string{opAppend, opMerge, opIncrement, opValue}
-
-// selectOperator returns the operator to apply (the last present in the fixed
-// precedence order) and how many operator keys were present.
-func selectOperator(m map[string]any) (operator string, count int) {
-	for _, name := range stateOperatorOrder {
-		if _, ok := m[name]; ok {
-			operator = name
-			count++
-		}
-	}
-	return operator, count
-}
-
 func (e *exampleEngine) handleDeleteState(prefix, resolvedKey string) {
-	e.stateStore.Delete(prefix, resolvedKey)
+	_, _ = applyStateOperation(e.stateStore, prefix, resolvedKey, stateOperation{operator: opDelete})
 	if e.verbose {
 		slog.Debug("Deleted state", "key", resolvedKey, "namespace", prefix)
 	}
@@ -53,14 +25,14 @@ func (e *exampleEngine) handleIncrementState(prefix, resolvedKey string, incVal 
 		}
 		return err
 	}
-	delta, err := coerceNumber(resolvedInc)
+	op, err := buildStateOperation(opIncrement, resolvedInc)
 	if err != nil {
 		if e.verbose {
 			slog.Debug("Increment value is not a number", "value", resolvedInc, "error", err)
 		}
 		return err
 	}
-	newVal, err := e.stateStore.Increment(prefix, resolvedKey, delta)
+	newVal, err := applyStateOperation(e.stateStore, prefix, resolvedKey, op)
 	if err != nil {
 		if e.verbose {
 			slog.Debug("Failed to increment state", "key", resolvedKey, "error", err)
@@ -68,7 +40,7 @@ func (e *exampleEngine) handleIncrementState(prefix, resolvedKey string, incVal 
 		return err
 	}
 	if e.verbose {
-		slog.Debug("Incremented state", "key", resolvedKey, "namespace", prefix, "delta", delta, "newValue", newVal)
+		slog.Debug("Incremented state", "key", resolvedKey, "namespace", prefix, "delta", op.delta, "newValue", newVal)
 	}
 	return nil
 }
@@ -82,25 +54,12 @@ func (e *exampleEngine) handleAppendState(prefix, resolvedKey string, appendVal 
 		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
 		return err
 	}
-	payload, ok := resolved.([]any)
-	if !ok {
-		err = fmt.Errorf("append payload is not an array: %T", resolved)
+	op, err := buildStateOperation(opAppend, resolved)
+	if err != nil {
 		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
 		return err
 	}
-	_, err = e.stateStore.Mutate(prefix, resolvedKey, func(current any, exists bool) (any, error) {
-		if !exists {
-			return append([]any{}, payload...), nil
-		}
-		arr, ok := current.([]any)
-		if !ok {
-			return nil, fmt.Errorf("append target is not an array: %T", current)
-		}
-		out := make([]any, 0, len(arr)+len(payload))
-		out = append(out, arr...)
-		return append(out, payload...), nil
-	})
-	if err != nil {
+	if _, err := applyStateOperation(e.stateStore, prefix, resolvedKey, op); err != nil {
 		slog.Warn("Skipping x-mock-set-state append", "key", resolvedKey, "error", err)
 		return err
 	}
@@ -119,25 +78,12 @@ func (e *exampleEngine) handleMergeState(prefix, resolvedKey string, mergeVal an
 		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
 		return err
 	}
-	payload, ok := resolved.(map[string]any)
-	if !ok {
-		err = fmt.Errorf("merge payload is not an object: %T", resolved)
+	op, err := buildStateOperation(opMerge, resolved)
+	if err != nil {
 		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
 		return err
 	}
-	_, err = e.stateStore.Mutate(prefix, resolvedKey, func(current any, exists bool) (any, error) {
-		if !exists {
-			return maps.Clone(payload), nil
-		}
-		obj, ok := current.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("merge target is not an object: %T", current)
-		}
-		merged := maps.Clone(obj)
-		maps.Copy(merged, payload)
-		return merged, nil
-	})
-	if err != nil {
+	if _, err := applyStateOperation(e.stateStore, prefix, resolvedKey, op); err != nil {
 		slog.Warn("Skipping x-mock-set-state merge", "key", resolvedKey, "error", err)
 		return err
 	}
@@ -145,25 +91,6 @@ func (e *exampleEngine) handleMergeState(prefix, resolvedKey string, mergeVal an
 		slog.Debug("Merged state", "key", resolvedKey, "namespace", prefix)
 	}
 	return nil
-}
-
-// coerceNumber converts an increment delta value to float64, accepting numeric
-// and numeric-string representations.
-func coerceNumber(v any) (float64, error) {
-	switch x := v.(type) {
-	case float64:
-		return x, nil
-	case int:
-		return float64(x), nil
-	case string:
-		f, err := strconv.ParseFloat(x, 64)
-		if err != nil {
-			return 0, fmt.Errorf("increment value is not a number: %s", x)
-		}
-		return f, nil
-	default:
-		return 0, fmt.Errorf("increment value has unsupported type: %T", x)
-	}
 }
 
 func (e *exampleEngine) handleValueObjectState(prefix, resolvedKey string, valObj any, eval runtime.Evaluator) error {
@@ -174,7 +101,7 @@ func (e *exampleEngine) handleValueObjectState(prefix, resolvedKey string, valOb
 		}
 		return err
 	}
-	e.stateStore.Set(prefix, resolvedKey, resolvedVal)
+	_, _ = applyStateOperation(e.stateStore, prefix, resolvedKey, stateOperation{operator: opValue, value: resolvedVal})
 	if e.verbose {
 		slog.Debug("Set state", "key", resolvedKey, "namespace", prefix, "value", resolvedVal)
 	}
@@ -185,13 +112,12 @@ func (e *exampleEngine) handleValueObjectState(prefix, resolvedKey string, valOb
 // fixed precedence (append < merge < increment < value). It reports handled=false
 // when the map carries no operator so the caller can treat it as a plain value.
 func (e *exampleEngine) handleMapState(prefix, resolvedKey string, m map[string]any, eval runtime.Evaluator) (handled bool, err error) {
-	operator, count := selectOperator(m)
-	if operator == "" {
+	operator, count, handled := selectStateOperator(m)
+	if !handled {
 		return false, nil
 	}
 	if count > 1 {
-		slog.Warn("Multiple x-mock-set-state operators present; applying the last in precedence",
-			"key", resolvedKey, "operator", operator)
+		warnAmbiguousStateOperators(resolvedKey, stateOpSourceSetState, operator)
 	}
 	switch operator {
 	case opAppend:
@@ -214,7 +140,7 @@ func (e *exampleEngine) handleSimpleState(prefix, resolvedKey string, val any, e
 		}
 		return err
 	}
-	e.stateStore.Set(prefix, resolvedKey, resolvedVal)
+	_, _ = applyStateOperation(e.stateStore, prefix, resolvedKey, stateOperation{operator: opValue, value: resolvedVal})
 	if e.verbose {
 		slog.Debug("Set state", "key", resolvedKey, "namespace", prefix, "value", resolvedVal)
 	}
@@ -225,7 +151,7 @@ func (e *exampleEngine) ApplySetState(stateMap map[string]any, eval runtime.Eval
 	for key, val := range stateMap {
 		// Evaluate runtime expressions in key; each substituted value is one
 		// path segment (dots escaped), matching the runtime-read side.
-		resolvedKey, err := e.resolveStateKey(key, eval)
+		resolvedKey, err := resolveStateKey(key, eval)
 		if err != nil {
 			if e.verbose {
 				slog.Debug("Failed to evaluate key", "key", key, "error", err)

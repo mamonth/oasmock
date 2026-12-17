@@ -238,9 +238,22 @@ value:
 A nested expression also works inside a modifier argument, e.g.
 `{$state.byId|getByPath:{$request.path.accountId}}`.
 
-State can also be read, written and cleared through the management API
-(`GET`/`POST`/`DELETE /_mock/state`), which is documented in
-[api/openapi.yaml](../api/openapi.yaml).
+State can also be read, written and cleared through the management API, which
+is documented in [api/openapi.yaml](../api/openapi.yaml). State writes use a
+`values` map: `POST /_mock/state` and `POST /_mock/state/` address the empty
+namespace, and `POST /_mock/state/{namespace}` addresses a schema-prefixed
+namespace. Each entry is a plain JSON value or one of the operators above
+(`value`, `increment`, `append`, `merge`); a plain `null` deletes the key while
+`{"value": null}` stores explicit `null`. Keys and values may contain runtime
+expressions resolved against a pre-apply snapshot of the target namespace's
+state and environment variables (dynamic key segments are escaped as a single
+segment, as with `x-mock-set-state`). All entries are evaluated and validated
+before any mutation: malformed JSON, missing/empty `values`, blank keys,
+invalid templates/keys, and malformed operator payloads are rejected with HTTP
+400 without mutating state. Entries are then applied independently under
+per-key locks in unspecified order: the map is not a transaction, a runtime
+target-type conflict skips that key with a warning, and partial application is
+possible. The request body is limited to 1 MiB.
 
 ## x-mock-headers
 
@@ -305,6 +318,7 @@ Value modifiers can be specified after a `|` sign. Example: `{$request.path.para
 | `default`    | Returns a default value if the provided data is empty.                      | `{$request.path.param\|default:some default value}` |
 | `getByPath`  | Returns part of an object or array by a dot‑separated path.                 | `{$state.someObject\|getByPath:some.example.array.last}` |
 | `toJWT`      | (stub) Returns a placeholder JWT‑like string.                               | `{$state.someObject\|toJWT}`                      |
+| `add`        | Adds a finite numeric literal argument to a numeric or numeric-string base and returns a JSON number. Optional sign, decimals, exponent notation, and surrounding whitespace are accepted; missing/non-numeric bases and invalid or non-finite arguments are evaluation errors. Uses float64, so integers above 2^53 may lose precision. | `{$state.seq\|add:1}`, `{$state.depth.TONUSDT.lastUpdateId\|add:-1}` |
 ### Available Data
 
 | Expression example                     | Description                                         |

@@ -302,3 +302,85 @@ func TestEvaluateNestedErrors(t *testing.T) {
 	_, err = guarded.evaluate("{$request.path.accountId}", maxExpressionDepth+1)
 	require.Error(t, err, "depth guard must stop runaway nesting")
 }
+
+// newAddEval builds an evaluator with numeric and non-numeric state fixtures.
+func newAddEval() Evaluator {
+	e := NewEvaluator()
+	e.AddSource(SourceState, &StateSource{Data: map[string]any{
+		"seq": 41.0,
+		"depth": map[string]any{
+			"TONUSDT": map[string]any{"lastUpdateId": 1000.0},
+		},
+		"numericString": "100",
+		"badString":     "abc",
+		"boolValue":     true,
+		"objectValue":   map[string]any{"a": 1.0},
+	}})
+	return e
+}
+
+/*
+Scenario: Adding numeric values with the add modifier
+Given state holding numeric and numeric-string values
+When expressions use add with positive, negative, decimal, exponent, and whitespace arguments
+Then the result is the JSON number base plus argument
+
+Related spec scenarios: RS.EXT.63, RS.EXT.64, RS.EXT.65, RS.EXT.66
+*/
+func TestEvaluatorAddModifier(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		expr string
+		want float64
+	}{
+		{name: "positive integer", expr: "{$state.seq|add:1}", want: 42},
+		{name: "negative integer", expr: "{$state.depth.TONUSDT.lastUpdateId|add:-1}", want: 999},
+		{name: "signed decimal", expr: "{$state.seq|add:-1.5}", want: 39.5},
+		{name: "exponent notation", expr: "{$state.seq|add:1e2}", want: 141},
+		{name: "surrounding whitespace", expr: "{$state.seq|add: 2}", want: 43},
+		{name: "numeric string base", expr: "{$state.numericString|add:2.5}", want: 102.5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := newAddEval().Evaluate(tt.expr)
+			require.NoError(t, err, "Evaluate(%q)", tt.expr)
+			assert.Equal(t, tt.want, got, "Evaluate(%q)", tt.expr)
+		})
+	}
+}
+
+/*
+Scenario: Rejecting invalid add modifier bases and arguments
+Given an evaluator with missing and non-numeric bases
+When add is evaluated with a missing/non-numeric base or an invalid/non-finite argument
+Then evaluation returns an error
+
+Related spec scenarios: RS.EXT.67, RS.EXT.68
+*/
+func TestEvaluatorAddModifierErrors(t *testing.T) {
+	t.Parallel()
+
+	exprs := []string{
+		"{$state.missing|add:1}",
+		"{$state.badString|add:1}",
+		"{$state.boolValue|add:1}",
+		"{$state.objectValue|add:1}",
+		"{$state.seq|add:}",
+		"{$state.seq|add:abc}",
+		"{$state.seq|add:NaN}",
+		"{$state.seq|add:Inf}",
+		"{$state.seq|add:-Inf}",
+	}
+
+	for _, expr := range exprs {
+		t.Run(expr, func(t *testing.T) {
+			t.Parallel()
+			_, err := newAddEval().Evaluate(expr)
+			require.Error(t, err, "Evaluate(%q) should return an error", expr)
+		})
+	}
+}

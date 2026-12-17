@@ -178,6 +178,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AllStateResponse'
+    post:
+      operationId: setEmptyNamespaceState
+      summary: Set state values in the empty namespace
+      description: |
+        Stores values from a values map in the empty namespace. This is the
+        same operation as POST /_mock/state/{namespace} with an empty namespace,
+        addressable with or without a trailing slash. Runtime expressions in
+        keys and values are evaluated against a pre-apply snapshot of the empty
+        namespace's state and environment variables before any mutation is
+        applied; entries are applied independently (not a transaction). The
+        request body is limited to 1 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StateWriteRequest'
+      responses:
+        '200':
+          description: Values stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncActionResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
     delete:
       operationId: clearAllState
       summary: Clear all state
@@ -195,8 +223,8 @@ paths:
         in: path
         required: true
         description: |
-          Raw schema prefix (e.g. `/v1`). The empty prefix is addressed by the
-          trailing-slash form `/_mock/state/` (an empty catch-all remainder), so
+          Raw schema prefix (e.g. `/v1`). The empty prefix is addressed by
+          `/_mock/state` or `/_mock/state/` (an empty catch-all remainder), so
           this parameter may be the empty string.
         schema:
           type: string
@@ -213,11 +241,17 @@ paths:
                 $ref: '#/components/schemas/NamespaceStateResponse'
     post:
       operationId: setStateValue
-      summary: Set a state value at a path-aware key
+      summary: Set state values from a values map
       description: |
-        Stores a value at a path-aware key in the namespace. An unescaped dot
-        separates nested segments and `\.` denotes a literal dot. For the empty
-        namespace use `/_mock/state/` (trailing slash).
+        Evaluates runtime expressions in path-aware keys and values against a
+        pre-apply snapshot of the namespace's state and environment variables,
+        then applies each entry independently. Each entry is a plain JSON value
+        or an operator object (`value`, `increment`, `append`, `merge`), with
+        plain `null` deleting the key. An unescaped dot separates nested
+        segments and `\.` denotes a literal dot. Invalid keys, templates, or
+        operator payloads are rejected before mutation; runtime target
+        conflicts skip that key with a warning. For the empty namespace use
+        `/_mock/state` or `/_mock/state/` (trailing slash).
       requestBody:
         required: true
         content:
@@ -226,7 +260,7 @@ paths:
               $ref: '#/components/schemas/StateWriteRequest'
       responses:
         '200':
-          description: Value stored
+          description: Values stored
           content:
             application/json:
               schema:
@@ -734,13 +768,24 @@ components:
     StateWriteRequest:
       type: object
       required:
-        - key
+        - values
       properties:
-        key:
-          type: string
-          description: Path-aware state key; an unescaped dot separates nested segments and \. is a literal dot
-        value:
-          description: Arbitrary JSON state value, limited to 1 MiB when encoded
+        values:
+          type: object
+          minProperties: 1
+          description: |
+            Map of path-aware state keys to value operations. Each entry is
+            either a plain JSON value or an operator object recognized by
+            x-mock-set-state: `value` (explicit wrapper), `increment` (numeric
+            add), `append` (array append), or `merge` (shallow object merge);
+            plain `null` deletes the key. Operator precedence is `append` <
+            `merge` < `increment` < `value`. Keys and values may contain runtime
+            expressions evaluated against a pre-apply snapshot of the target
+            namespace's state and environment variables. Keys are applied
+            independently in unspecified order; malformed requests are rejected
+            before any mutation, while runtime target conflicts skip that key
+            with a warning. The whole request body is limited to 1 MiB.
+          additionalProperties: true
   responses:
     InvalidRequest:
       description: The request is malformed, missing required fields, or references an unknown target
@@ -767,7 +812,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PayloadTooLarge:
-      description: The state value exceeds the 1 MiB limit
+      description: The request body exceeds the 1 MiB limit
       content:
         application/json:
           schema:

@@ -158,9 +158,11 @@ func (s *Server) registerManagementRoutes(r chi.Router) {
 	r.Delete("/_mock/async/consumers/{connectionId}", s.handleAsyncDisconnect)
 	r.Get("/_mock/stream", s.handleManageStream)
 
-	// State management (RS.MAPI.56-62). The catch-all serves any namespace
-	// prefix (including the empty one on the exact route).
+	// State management (RS.MAPI.56-62, RS.MAPI.93-105). The catch-all serves
+	// any namespace prefix; the exact state route also writes the empty
+	// namespace while GET/DELETE on it remain collection-wide.
 	r.Get(stateAPIPath, s.handleGetAllState)
+	r.Post(stateAPIPath, s.handleSetState)
 	r.Delete(stateAPIPath, s.handleClearAllState)
 	r.Get(stateAPIPath+"/*", s.handleGetState)
 	r.Post(stateAPIPath+"/*", s.handleSetState)

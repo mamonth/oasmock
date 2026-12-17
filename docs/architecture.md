@@ -753,9 +753,14 @@ Example selection → State / history / response collection
 - History ring buffer tracks all requests/responses for later inspection
 - State is path-aware (dot-separated nested keys, `\.` literal dot) and queryable
   through the management API: `GET /_mock/state`, `GET/POST/DELETE
-  /_mock/state/{namespace}` (raw schema prefix; empty prefix via `/_mock/state/`),
-  `DELETE /_mock/state`; state writes are limited to 1 MiB. The store surface is
-  `Get/Set/Increment/Delete`, atomic `Mutate`, and `ClearNamespace/ClearAll`.
+  /_mock/state/{namespace}` (raw schema prefix; empty prefix via `/_mock/state`
+  or `/_mock/state/`), `DELETE /_mock/state`. State writes take a `values` map
+  of plain values and `x-mock-set-state` operators, evaluate expressions in keys
+  and values against a pre-apply namespace state + env snapshot, validate before
+  mutating, and then apply keys independently (not a transaction; partial
+  application on target conflicts); the request body is limited to 1 MiB. The
+  store surface is `Get/Set/Increment/Delete`, atomic `Mutate`, and
+  `ClearNamespace/ClearAll`.
 - Middleware-based recording pattern decouples tracking from business logic
 
 ## 7. Testing Architecture

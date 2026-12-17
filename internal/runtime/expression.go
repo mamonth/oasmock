@@ -5,6 +5,8 @@ package runtime
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/mamonth/oasmock/internal/statepath"
@@ -476,6 +478,8 @@ func (e *evaluator) applyModifier(value any, modifier string) (any, error) {
 				return nil, fmt.Errorf("path %s not found in object", arg)
 			}
 			return result, nil
+		case "add":
+			return applyAddModifier(value, arg)
 		default:
 			return nil, fmt.Errorf("unknown modifier: %s", name)
 		}
@@ -489,4 +493,61 @@ func (e *evaluator) applyModifier(value any, modifier string) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown modifier: %s", modifier)
 	}
+}
+
+// applyAddModifier coerces a numeric or numeric-string base and adds a finite
+// numeric literal argument (RS.EXT.63-68). Non-finite values are rejected so
+// the result remains JSON-serializable.
+func applyAddModifier(base any, rawArg string) (float64, error) {
+	argText := strings.TrimSpace(rawArg)
+	if argText == "" {
+		return 0, fmt.Errorf("add modifier requires a numeric argument")
+	}
+	arg, err := strconv.ParseFloat(argText, 64)
+	if err != nil {
+		return 0, fmt.Errorf("add modifier argument is not a number: %s", rawArg)
+	}
+	if !isFiniteAddNumber(arg) {
+		return 0, fmt.Errorf("add modifier argument must be finite: %s", rawArg)
+	}
+	baseNum, err := coerceAddBase(base)
+	if err != nil {
+		return 0, err
+	}
+	result := baseNum + arg
+	if !isFiniteAddNumber(result) {
+		return 0, fmt.Errorf("add modifier result is not a finite number")
+	}
+	return result, nil
+}
+
+// coerceAddBase converts a JSON-number or numeric-string base to float64.
+func coerceAddBase(base any) (float64, error) {
+	var num float64
+	switch v := base.(type) {
+	case float64:
+		num = v
+	case float32:
+		num = float64(v)
+	case int:
+		num = float64(v)
+	case int64:
+		num = float64(v)
+	case string:
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return 0, fmt.Errorf("add modifier base is not numeric: %s", v)
+		}
+		num = parsed
+	default:
+		return 0, fmt.Errorf("add modifier base must be numeric, got %T", base)
+	}
+	if !isFiniteAddNumber(num) {
+		return 0, fmt.Errorf("add modifier base must be finite")
+	}
+	return num, nil
+}
+
+func isFiniteAddNumber(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }

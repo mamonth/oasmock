@@ -15,7 +15,7 @@ import (
 // scanEmbeddedExpressions renders every closed {$...} token in str through the
 // shared template parser, propagating resolve errors. Unmatched braces remain
 // literal.
-func (e *exampleEngine) scanEmbeddedExpressions(str string, resolve func(expr string) (string, error)) (string, error) {
+func scanEmbeddedExpressions(str string, resolve func(expr string) (string, error)) (string, error) {
 	var result strings.Builder
 	for _, part := range runtime.ParseTemplate(str) {
 		if !part.IsExpression() {
@@ -62,8 +62,8 @@ func (e *exampleEngine) replaceEmbeddedExpressions(str string, eval runtime.Eval
 // segments. A whole-expression key is therefore a single segment too; literal
 // dots between expressions remain path separators. A nil/object/array segment
 // cannot be a path component and is an error, so the write is skipped.
-func (e *exampleEngine) resolveStateKey(str string, eval runtime.Evaluator) (string, error) {
-	return e.scanEmbeddedExpressions(str, func(expr string) (string, error) {
+func resolveStateKey(str string, eval runtime.Evaluator) (string, error) {
+	return scanEmbeddedExpressions(str, func(expr string) (string, error) {
 		value, err := eval.Evaluate(expr)
 		if err != nil {
 			return "", err

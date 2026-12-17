@@ -98,6 +98,34 @@ class SpecAuditTestCase(unittest.TestCase):
             [issue.format() for issue in audit.errors],
         )
 
+    def test_modified_delta_may_repeat_baseline_scenario_id(self):
+        self.write_baseline(
+            scenarios={"Requirement": [("RS.CLI.1", "First")]}
+        )
+        self.repo.write(
+            "openspec/changes/modify-thing/specs/cli/spec.md",
+            "# Spec Delta\n\n"
+            "## MODIFIED Requirements\n\n"
+            "### Requirement: Requirement\n\n"
+            "Requirement description.\n\n"
+            "#### Scenario RS.CLI.1: First\n"
+            "- **WHEN** something happens\n"
+            "- **THEN** something is observed\n\n"
+            "## ADDED Requirements\n\n"
+            "### Requirement: Added\n\n"
+            "Requirement description.\n\n"
+            "#### Scenario RS.CLI.2: Second\n"
+            "- **WHEN** something happens\n"
+            "- **THEN** something is observed\n",
+        )
+
+        audit = spec_audit.audit_specs(self.repo.root)
+
+        self.assertEqual(audit.errors, [])
+        self.assertEqual(set(audit.scenarios), {"RS.CLI.1", "RS.CLI.2"})
+        self.assertEqual(audit.scenarios["RS.CLI.1"].source, "spec")
+        self.assertEqual(audit.scenarios["RS.CLI.2"].source, "change")
+
     def test_malformed_and_dangling_spec_prose_refs_are_errors(self):
         self.write_baseline(
             text=(
