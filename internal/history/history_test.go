@@ -296,3 +296,56 @@ func TestRequestRecordWithResponse(t *testing.T) {
 	assert.Equal(t, 200, req.Response.StatusCode, "Response status code should be 200")
 	assert.Equal(t, 100*time.Millisecond, req.Response.Duration, "Response duration should be 100ms")
 }
+
+/*
+Scenario: Preassigned sparse sequences are preserved by the ring buffer
+Given a ring buffer with capacity 5
+When records with preassigned non-zero sequences and zero sequences are added
+Then preserved sequences are retained and auto-assigned sequences never collide
+
+Related spec scenarios: RS.MAPI.106, RS.MAPI.107
+*/
+func TestRingBufferPreservesPreassignedSequence(t *testing.T) {
+	t.Parallel()
+
+	rb := NewRingBuffer(5)
+	preserved := rb.Add(RequestRecord{ID: "a", Seq: 10})
+	auto := rb.Add(RequestRecord{ID: "b"})
+	lower := rb.Add(RequestRecord{ID: "c", Seq: 2})
+	next := rb.Add(RequestRecord{ID: "d"})
+
+	assert.Equal(t, uint64(10), preserved)
+	assert.Equal(t, uint64(11), auto, "auto sequence follows highest preserved sequence")
+	assert.Equal(t, uint64(2), lower, "non-zero preassigned sequence is preserved")
+	assert.Equal(t, uint64(12), next, "fallback counter never collides with preserved values")
+
+	records := rb.GetAll()
+	require.Len(t, records, 4)
+	assert.Equal(t, []uint64{10, 11, 2, 12}, []uint64{records[0].Seq, records[1].Seq, records[2].Seq, records[3].Seq})
+}
+
+/*
+Scenario: Sparse preassigned sequences remain unique after clear
+Given a ring buffer with preserved and auto-assigned sequences
+When Clear is called and more sparse/zero records are added
+Then the global counter never resets or produces duplicate sequences
+
+Related spec scenarios: RS.MAPI.106, RS.MAPI.108
+*/
+func TestRingBufferSparseSequenceAfterClear(t *testing.T) {
+	t.Parallel()
+
+	rb := NewRingBuffer(4)
+	rb.Add(RequestRecord{ID: "a", Seq: 5})
+	rb.Add(RequestRecord{ID: "b"})
+	rb.Clear()
+
+	sparse := rb.Add(RequestRecord{ID: "c", Seq: 20})
+	auto := rb.Add(RequestRecord{ID: "d"})
+	assert.Equal(t, uint64(20), sparse)
+	assert.Equal(t, uint64(21), auto)
+
+	records := rb.GetAll()
+	require.Len(t, records, 2)
+	assert.Equal(t, []uint64{20, 21}, []uint64{records[0].Seq, records[1].Seq})
+}

@@ -224,7 +224,7 @@ When the asyncapi.yaml component schemas are decoded
 Then the documented JSON properties for each envelope type match the Go struct
 JSON tags exactly (no drift between documentation and realization)
 
-Related spec scenarios: RS.AMG.24, RS.AMG.25, RS.AMG.26, RS.AMG.27
+Related spec scenarios: RS.AMG.24, RS.AMG.25, RS.AMG.26, RS.AMG.27, RS.AMG.37, RS.AMG.39, RS.AMG.42, RS.AMG.44
 */
 func TestControlAPISpecSync_EnvelopeFields(t *testing.T) {
 	t.Parallel()
@@ -236,6 +236,9 @@ func TestControlAPISpecSync_EnvelopeFields(t *testing.T) {
 		"PushEnvelopeBody":     jsonFields(managePushEnvelope{}),
 		"ConsumerEnvelopeBody": jsonFields(manageConsumerEnvelope{}),
 		"ScheduleEnvelopeBody": jsonFields(manageScheduleEnvelope{}),
+		"RequestEnvelopeBody":  jsonFields(manageRequestEnvelope{}),
+		"ResponseEnvelopeBody": jsonFields(manageResponseEnvelope{}),
+		"ExampleEnvelopeBody":  jsonFields(manageExampleEnvelope{}),
 	}
 	for schemaName, structFields := range expected {
 		schema, ok := schemas[schemaName]
@@ -305,7 +308,7 @@ When the AsyncAPI control spec is parsed
 Then its stream channel address is a real route and its message names match the
 implemented envelope types
 
-Related spec scenarios: RS.AMG.23, RS.AMG.24, RS.AMG.25, RS.AMG.26, RS.AMG.27
+Related spec scenarios: RS.AMG.23, RS.AMG.24, RS.AMG.25, RS.AMG.26, RS.AMG.27, RS.AMG.35, RS.AMG.37, RS.AMG.39, RS.AMG.42
 */
 func TestControlAPISpecSync_AsyncAPI(t *testing.T) {
 	t.Parallel()
@@ -328,7 +331,7 @@ func TestControlAPISpecSync_AsyncAPI(t *testing.T) {
 	for _, m := range ch.Messages {
 		names[m.Name] = true
 	}
-	for _, expected := range []string{"event", "push", "consumer", "schedule"} {
+	for _, expected := range []string{"subscribed", "event", "push", "consumer", "schedule", "request", "response", "example"} {
 		assert.True(t, names[expected], "stream channel must document a %q envelope message", expected)
 	}
 }
@@ -413,6 +416,56 @@ func TestControlAPISpecSync_ErrorResponses(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, checked, 9,
 		"the control spec should document error bodies for every management operation")
+}
+
+/*
+Scenario: The control specs document live stream sequencing, new envelopes, and plural filters
+Given api/asyncapi.yaml and api/openapi.yaml
+When the stream envelope schemas and /stream parameters are inspected
+Then domain envelopes document seq, subscribed omits it, and all plural filters plus 400/405 responses are documented
+
+Related spec scenarios: RS.AMG.35, RS.AMG.37, RS.AMG.39, RS.AMG.42, RS.AMG.44, RS.AMG.48, RS.AMG.50, RS.AMG.53
+*/
+func TestControlAPISpecSync_LiveStreamContract(t *testing.T) {
+	t.Parallel()
+
+	schemas := loadAsyncAPISchemas(t)
+	domain := []string{
+		"EventEnvelope", "PushEnvelope", "ConsumerEnvelope", "ScheduleEnvelope",
+		"RequestEnvelope", "ResponseEnvelope", "ExampleEnvelope",
+	}
+	for _, name := range domain {
+		schema, ok := schemas[name]
+		require.True(t, ok, "schema %q missing from api/asyncapi.yaml", name)
+		props, ok := schema.properties()
+		require.True(t, ok, "schema %q must declare properties", name)
+		_, hasSeq := props["seq"]
+		assert.True(t, hasSeq, "domain envelope %q must document seq", name)
+	}
+	subSchema, ok := schemas["SubscribedEnvelope"]
+	require.True(t, ok, "SubscribedEnvelope missing from api/asyncapi.yaml")
+	subProps, ok := subSchema.properties()
+	require.True(t, ok)
+	assert.NotContains(t, subProps, "seq", "subscribed control frame must omit seq")
+
+	doc := loadOpenAPISpec(t)
+	path := doc.Paths.Map()["/stream"]
+	require.NotNil(t, path)
+	require.NotNil(t, path.Get)
+	params := map[string]bool{}
+	for _, ref := range path.Get.Parameters {
+		require.NotNil(t, ref.Value)
+		params[ref.Value.Name] = true
+	}
+	for _, name := range []string{
+		"events", "channels", "types", "methods", "paths", "path_globs",
+		"path_prefixes", "protocols", "response_codes", "body.<field>", "query.<field>",
+	} {
+		assert.True(t, params[name], "stream query parameter not documented: %s", name)
+	}
+	require.NotNil(t, path.Get.Responses)
+	assert.NotNil(t, path.Get.Responses.Value("400"))
+	assert.NotNil(t, path.Get.Responses.Value("405"))
 }
 
 // methodOf returns the HTTP method for an operation belonging to a path item.

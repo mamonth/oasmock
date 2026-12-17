@@ -130,6 +130,35 @@ type wsWriter struct {
 	// successful write (the optional write-triggered idle extension). It is
 	// assigned before the connection becomes reachable through the registry.
 	touch func()
+	// writeHook, when set, replaces the network write (test seam for blocked
+	// writers and frame capture).
+	writeHook func(messageType int, data []byte)
+	// closeMu protects close metadata observed for consumer lifecycle events.
+	closeMu     sync.Mutex
+	closeCode   int
+	closeReason string
+}
+
+// setCloseInfo records a server-initiated close code/reason so lifecycle
+// observers can report it on disconnect (RS.AMG.45).
+func (w *wsWriter) setCloseInfo(code int, reason string) {
+	if w == nil {
+		return
+	}
+	w.closeMu.Lock()
+	w.closeCode = code
+	w.closeReason = reason
+	w.closeMu.Unlock()
+}
+
+// closeInfo returns the server-initiated close metadata when set.
+func (w *wsWriter) closeInfo() (int, string) {
+	if w == nil {
+		return 0, ""
+	}
+	w.closeMu.Lock()
+	defer w.closeMu.Unlock()
+	return w.closeCode, w.closeReason
 }
 
 // newWSWriter wraps a connection so every write goes through its mutex.
@@ -140,46 +169,57 @@ func newWSWriter(conn *websocket.Conn) *wsWriter { return &wsWriter{conn: conn} 
 const wsWriteDeadline = 10 * time.Second
 
 // writeFrame serializes all writes behind the connection's write mutex (the
-// gorilla/websocket single-writer rule).
-func (w *wsWriter) writeFrame(messageType int, data []byte) {
-	if w == nil || w.conn == nil || len(data) == 0 {
-		return
+// gorilla/websocket single-writer rule). It reports whether a frame was
+// actually written.
+func (w *wsWriter) writeFrame(messageType int, data []byte) bool {
+	if w == nil || (w.conn == nil && w.writeHook == nil) || len(data) == 0 {
+		return false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.writeFrameLocked(messageType, data)
+	return w.writeFrameLocked(messageType, data)
 }
 
 // writeFrameLocked writes a frame while the caller already holds the write
-// mutex, or when the writer is nil (test doubles).
-func (w *wsWriter) writeFrameLocked(messageType int, data []byte) {
-	if w == nil || w.conn == nil || len(data) == 0 {
-		return
+// mutex, or when the writer is nil (test doubles). It reports whether the
+// frame write succeeded.
+func (w *wsWriter) writeFrameLocked(messageType int, data []byte) bool {
+	if w == nil || (w.conn == nil && w.writeHook == nil) || len(data) == 0 {
+		return false
+	}
+	if w.writeHook != nil {
+		w.writeHook(messageType, data)
+		return true
 	}
 	_ = w.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
-	if err := w.conn.WriteMessage(messageType, data); err == nil && w.touch != nil {
+	if err := w.conn.WriteMessage(messageType, data); err != nil {
+		return false
+	}
+	if w.touch != nil {
 		w.touch()
 	}
+	return true
 }
 
 // writeFrameAfter runs update while holding the connection's write mutex,
 // then writes the frame under the same lock. This makes a state change atomic
 // with the frame that announces it: a concurrent push that observes the state
-// change cannot write its own frame ahead of the announcement.
-func (w *wsWriter) writeFrameAfter(update func() bool, messageType int, data []byte) {
+// change cannot write its own frame ahead of the announcement. It reports
+// whether the frame was written.
+func (w *wsWriter) writeFrameAfter(update func() bool, messageType int, data []byte) bool {
 	if w != nil {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 	}
 	if update != nil && !update() {
-		return
+		return false
 	}
-	w.writeFrameLocked(messageType, data)
+	return w.writeFrameLocked(messageType, data)
 }
 
-// write sends a text frame.
-func (w *wsWriter) write(data []byte) {
-	w.writeFrame(websocket.TextMessage, data)
+// write sends a text frame and reports whether it was written.
+func (w *wsWriter) write(data []byte) bool {
+	return w.writeFrame(websocket.TextMessage, data)
 }
 
 // writeMessage sends a raw frame (used for pong replies).
@@ -187,10 +227,11 @@ func (w *wsWriter) writeMessage(messageType int, data []byte) {
 	w.writeFrame(messageType, data)
 }
 
-// writeError sends a JSON-encoded error object on the connection.
-func (w *wsWriter) writeError(err error) {
+// writeError sends a JSON-encoded error object on the connection and reports
+// whether it was written.
+func (w *wsWriter) writeError(err error) bool {
 	data, _ := json.Marshal(map[string]string{"error": err.Error()})
-	w.write(data)
+	return w.write(data)
 }
 
 // writeClose sends a normal close frame with a reason.
@@ -388,7 +429,11 @@ type builtInHooks struct {
 	Receive func(channel string, in InboundMessage)
 	// OnConnect/OnDisconnect notify consumer lifecycle observers.
 	OnConnect    func(channel string, connID string, info ConsumerInfo)
-	OnDisconnect func(channel string, connID string)
+	OnDisconnect func(channel string, connID string, info ConsumerInfo, closeInfo ConsumerClose)
+	// OnAccept/OnResponse publish request.accepted and response.sent at the
+	// transport acceptance and actual write-completion boundaries.
+	OnAccept   func(exchangeRequest) *exchangeContext
+	OnResponse func(*exchangeContext, responseObservation)
 }
 
 // wsProtocolAdapter serves AsyncAPI ws channels as raw WebSockets (RS.ASP.2,
@@ -505,9 +550,11 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 		// the read-loop goroutine and the connection registration are not
 		// leaked. Every inbound frame, including control frames consumed by
 		// gorilla, refreshes it.
+		var readErr error
 		for {
 			_, payload, rerr := conn.ReadMessage()
 			if rerr != nil {
+				readErr = rerr
 				break
 			}
 			if effective > 0 {
@@ -524,20 +571,31 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				ConnectionHeaders: connHeaders,
 				ConnectionPath:    connPath,
 			}
+			ex := a.acceptFrame(mapping, r, id, channel, resolvedPath, payload)
+			in.Exchange = ex
 			if a.hooks.Receive != nil {
 				a.hooks.Receive(channel, in)
 			}
 			res, herr := handler.HandleMessage(r.Context(), in)
 			if herr != nil {
 				errVal := herr
-				if !scheduler.submit(0, func() { wr.writeError(errVal) }) {
+				body := errorFrameBody(errVal)
+				if !scheduler.submit(0, func() {
+					if wr.writeError(errVal) {
+						a.emitResponse(ex, responseObservation{Body: body})
+					}
+				}) {
 					break
 				}
 				continue
 			}
 			if !res.Produced {
 				// A send with no reply messages back an ack frame (RS.ASP.9).
-				if !scheduler.submit(0, func() { wr.write([]byte("{}")) }) {
+				if !scheduler.submit(0, func() {
+					if wr.write([]byte("{}")) {
+						a.emitResponse(ex, responseObservation{Body: []byte("{}")})
+					}
+				}) {
 					break
 				}
 				continue
@@ -549,13 +607,57 @@ func (a *wsProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandle
 				continue
 			}
 			replyPayload := res.Payload
-			if !scheduler.submit(res.DelayMs, func() { wr.write(replyPayload) }) {
+			delayMs := res.DelayMs
+			if !scheduler.submit(delayMs, func() {
+				if wr.write(replyPayload) {
+					a.emitResponse(ex, responseObservation{Body: replyPayload, DelayMs: delayMs})
+				}
+			}) {
 				break
 			}
 		}
 
 		if a.hooks.OnDisconnect != nil {
-			a.hooks.OnDisconnect(channel, id)
+			a.hooks.OnDisconnect(channel, id, info, closeInfoFromReadError(readErr, wr))
 		}
 	}
+}
+
+// acceptFrame publishes request.accepted for an inbound ws frame before the
+// message handler runs.
+func (a *wsProtocolAdapter) acceptFrame(mapping *RouteMapping, r *http.Request, id, channel, resolvedPath string, payload []byte) *exchangeContext {
+	if a.hooks.OnAccept == nil {
+		return nil
+	}
+	headers := http.Header{}
+	for k, values := range lowerHeaderKeys(r.Header) {
+		for _, v := range values {
+			headers.Add(k, v)
+		}
+	}
+	return a.hooks.OnAccept(exchangeRequest{
+		Protocol:     asyncapi.ProtocolWS,
+		Method:       mapping.Method,
+		Path:         mapping.Path,
+		ResolvedPath: resolvedPath,
+		Query:        r.URL.Query().Encode(),
+		Headers:      headers,
+		RawBody:      payload,
+		ParsedBody:   jsonPayload(payload),
+		ConnectionID: id,
+		Channel:      channel,
+	})
+}
+
+// emitResponse publishes response.sent at the actual write completion.
+func (a *wsProtocolAdapter) emitResponse(ex *exchangeContext, obs responseObservation) {
+	if ex != nil && a.hooks.OnResponse != nil {
+		a.hooks.OnResponse(ex, obs)
+	}
+}
+
+// errorFrameBody returns the JSON body writeError writes for an error.
+func errorFrameBody(err error) []byte {
+	body, _ := json.Marshal(map[string]string{"error": err.Error()})
+	return body
 }

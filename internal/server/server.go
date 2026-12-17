@@ -167,6 +167,8 @@ func newServerWithDriver(config Config, schemas []SchemaInfo, deps Dependencies,
 	}
 	s.hubMgr = newHubManager(s.engine, s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter), schemas)
 	s.manageStream = newManageStream(config.Verbose)
+	s.engine.seqAllocator = s.manageStream.allocateSeq
+	s.engine.onExamplePicked = s.publishExamplePicked
 	s.runtimeExamples = newRuntimeExampleRegistry()
 	s.channelPrefix = buildChannelPrefix(mappings, s.hubMgr)
 	if driver == nil {

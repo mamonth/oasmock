@@ -65,7 +65,11 @@ paths:
         Returns a list of requests that have been processed by the mock server,
         ordered by the monotonic `seq` (newest first by default) and optionally
         filtered by path, method, protocol, response code, body/query fields,
-        and time range. Malformed parameters are rejected with HTTP 400.
+        and time range. History `seq` is sourced from the global live-event
+        sequence and anchored to the exchange's `request.accepted` event, so
+        values are sparse and ordered by acceptance rather than completion;
+        treat them as opaque. `from_seq` remains an exclusive direction-aware
+        cursor. Malformed parameters are rejected with HTTP 400.
       parameters:
         - name: path
           in: query
@@ -401,13 +405,35 @@ paths:
   /stream:
     get:
       operationId: managementStream
-      summary: Management WebSocket stream (notifications)
+      summary: Management WebSocket live event stream
       description: |
-        Upgrades to a WebSocket stream of runtime notifications. V1 is
-        notifications-only: filters are set at connect time via the events and
-        channels query parameters (comma-separated, * wildcard) and the server
-        pushes JSON envelopes of type event | push | consumer | schedule.
-        A non-upgrade request is rejected with 405.
+        Upgrades to a WebSocket live event stream. After upgrade the server sends
+        a `subscribed` control frame as the first frame (no `seq`), then pushes
+        JSON domain envelopes carrying one global monotonically increasing `seq`.
+        There is no replay: a new subscriber receives only events occurring after
+        subscription. Domain envelope types are event | push | consumer |
+        schedule | request | response | example; request.accepted is emitted
+        before handling/response delay, response.sent at actual transport write
+        completion (after history commit boundaries), and example.picked for
+        every selected static/dynamic example. Management routes under /_mock/*
+        and outbound server push deliveries never emit request.accepted (pushes
+        carry only push envelopes with global seq). Filters are set at connect time:
+        `events`/`channels` retain their glob semantics; plural `types` matches
+        canonical event names (type.action or type) with globs; `methods`,
+        `paths`, `path_globs`, `path_prefixes`, `protocols`, `response_codes`,
+        and `body.<field>`/`query.<field>` are multi-value. Values within one
+        parameter are ORed and different filters ANDed; comma-separated values
+        and repeated keys are accepted. Request filters also gate response.sent
+        and request-correlated example.picked via captured context; response_codes
+        gates only response.sent and never suppresses request.accepted. A filter
+        whose field is inapplicable to an envelope does not exclude it. Only
+        `protocols` (http, ws, signalr) and integer `response_codes` are
+        validated at upgrade; other filter values are matched literally. Each
+        subscriber has a bounded queue; a slow subscriber is closed with
+        WebSocket close code 1013 without blocking publishers or other
+        subscribers. Invalid filter values are rejected with HTTP 400 before
+        upgrade; non-upgrade requests receive HTTP 405. Request history remains
+        independent of the stream and stays available at GET /_mock/requests.
       parameters:
         - name: events
           in: query
@@ -419,12 +445,59 @@ paths:
           description: Comma-separated channel-address globs to subscribe to (omit for all)
           schema:
             type: string
+        - name: types
+          in: query
+          description: Comma-separated canonical event-name globs (type.action or type)
+          schema:
+            type: string
+        - name: methods
+          in: query
+          description: Comma-separated request methods (ORed within parameter)
+          schema:
+            type: string
+        - name: paths
+          in: query
+          description: Comma-separated exact recorded/resolved paths
+          schema:
+            type: string
+        - name: path_globs
+          in: query
+          description: Comma-separated resolved-path globs (* wildcard)
+          schema:
+            type: string
+        - name: path_prefixes
+          in: query
+          description: Comma-separated resolved-path prefixes
+          schema:
+            type: string
+        - name: protocols
+          in: query
+          description: Comma-separated protocols (http, ws, signalr); validated at upgrade
+          schema:
+            type: string
+        - name: response_codes
+          in: query
+          description: Comma-separated integer response status codes (gates response.sent only); validated at upgrade
+          schema:
+            type: string
+        - name: body.<field>
+          in: query
+          description: Repeatable body field equality filter (JSON dotted path or form key)
+          schema:
+            type: string
+        - name: query.<field>
+          in: query
+          description: Repeatable raw query field equality filter
+          schema:
+            type: string
       responses:
         '101':
           description: |
             Switching Protocols — the connection upgrades to a WebSocket and the
-            server pushes ManageEnvelope frames (per the envelope schemas; not an
-            HTTP response body)
+            server pushes a subscribed control frame followed by ManageEnvelope
+            frames (per the envelope schemas; not an HTTP response body)
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '405':
           $ref: '#/components/responses/NotUpgraded'
 components:
@@ -627,7 +700,7 @@ components:
         seq:
           type: integer
           format: int64
-          description: Monotonic commit-time sequence used for ordering and paging
+          description: Sparse global live-event sequence anchored to request.accepted, used for ordering and paging
         ts:
           type: integer
           description: Timestamp in milliseconds since epoch

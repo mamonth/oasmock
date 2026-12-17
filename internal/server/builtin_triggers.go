@@ -55,13 +55,18 @@ func (s *Server) wireBuiltInHooks() {
 			s.fireReceiveBuiltIn(channel, in, prefix)
 		},
 		OnConnect: func(channel, connID string, info ConsumerInfo) {
-			s.notifyConsumerLifecycle("connected", channel, info)
+			s.notifyConsumerLifecycle("connected", channel, info, ConsumerClose{})
 		},
-		OnDisconnect: func(channel, connID string) {
-			s.notifyConsumerLifecycle("disconnected", channel, ConsumerInfo{ConnectionID: connID, Channel: channel, Protocol: asyncapi.ProtocolWS})
+		OnDisconnect: func(channel, connID string, info ConsumerInfo, closeInfo ConsumerClose) {
+			s.notifyConsumerLifecycle("disconnected", channel, info, closeInfo)
 		},
+		OnAccept:   s.acceptExchange,
+		OnResponse: s.emitResponseSent,
 	}
 	if adapter, ok := s.protocolAdapters[asyncapi.ProtocolWS].(*wsProtocolAdapter); ok && adapter != nil {
+		adapter.hooks = hookSet
+	}
+	if adapter, ok := s.protocolAdapters[asyncapi.ProtocolHTTP].(*httpProtocolAdapter); ok && adapter != nil {
 		adapter.hooks = hookSet
 	}
 	for _, hub := range s.hubMgr.hubs {
@@ -73,10 +78,10 @@ func (s *Server) wireBuiltInHooks() {
 }
 
 // notifyConsumerLifecycle forwards consumer lifecycle events to the management
-// stream subscribers (RS.AMG.26).
-func (s *Server) notifyConsumerLifecycle(action, channel string, info ConsumerInfo) {
+// stream subscribers (RS.AMG.26, RS.AMG.44, RS.AMG.45).
+func (s *Server) notifyConsumerLifecycle(action, channel string, info ConsumerInfo, closeInfo ConsumerClose) {
 	if s.manageStream != nil {
-		s.manageStream.notifyConsumer(action, channel, info)
+		s.manageStream.notifyConsumer(action, channel, info, closeInfo)
 	}
 }
 

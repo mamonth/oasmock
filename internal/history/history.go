@@ -66,17 +66,23 @@ func NewRingBuffer(capacity int) *RingBuffer {
 	}
 }
 
-// Add adds a request record to the buffer, overwriting the oldest if full. It
-// assigns and returns the record's monotonic sequence number under the write
-// lock so sequence assignment and commit order are one atomic step.
+// Add adds a request record to the buffer, overwriting the oldest if full. A
+// non-zero preassigned Seq is preserved (global live-event sequences are
+// sparse); zero records are auto-assigned the next fallback sequence. The
+// fallback counter advances past any preserved sequence so later auto-assigned
+// records can never collide with it.
 func (b *RingBuffer) Add(r RequestRecord) uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.size == 0 {
 		return 0
 	}
-	b.nextSeq++
-	r.Seq = b.nextSeq
+	if r.Seq == 0 {
+		b.nextSeq++
+		r.Seq = b.nextSeq
+	} else if r.Seq > b.nextSeq {
+		b.nextSeq = r.Seq
+	}
 	b.records[b.tail] = r
 	b.tail = (b.tail + 1) % b.size
 	if b.count < b.size {

@@ -14,6 +14,7 @@ import (
 // response pipeline through the shared MessageHandler (RS.ASP.1, RS.ASP.10).
 type httpProtocolAdapter struct {
 	lifecycleCtx context.Context
+	hooks        builtInHooks
 }
 
 // Protocol implements ProtocolAdapter.
@@ -22,25 +23,50 @@ func (a *httpProtocolAdapter) Protocol() string { return asyncapi.ProtocolHTTP }
 // Handler builds the HTTP handler that renders an AsyncAPI http channel route.
 func (a *httpProtocolAdapter) Handler(mapping *RouteMapping, handler MessageHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		rec := &responseRecorder{ResponseWriter: w}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodySize))
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+			writeJSONError(rec, http.StatusBadRequest, "failed to read request body")
 			return
 		}
-		res, err := handler.HandleMessage(r.Context(), inboundFromHTTP(r, body))
+		var ex *exchangeContext
+		if a.hooks.OnAccept != nil {
+			ex = a.hooks.OnAccept(newExchangeRequest(r, mapping, body))
+		}
+		in := inboundFromHTTP(r, body)
+		in.Exchange = ex
+		ctx := withExchangeContext(r.Context(), ex)
+		res, err := handler.HandleMessage(ctx, in)
 		if err != nil {
-			writeJSONErrorf(w, http.StatusInternalServerError, "failed to render message: %v", err)
+			writeJSONErrorf(rec, http.StatusInternalServerError, "failed to render message: %v", err)
+			a.emitHTTPResponse(ex, rec, 0)
 			return
 		}
 		if !waitForDelay(r.Context(), a.lifecycleCtx, res.DelayMs) {
 			return
 		}
 		if res.Drop != extensions.DropNone {
-			executeHTTPDrop(w, res.Drop)
+			executeHTTPDrop(rec, res.Drop)
 			return
 		}
-		writeHTTPReply(w, res)
+		writeHTTPReply(rec, res)
+		a.emitHTTPResponse(ex, rec, res.DelayMs)
 	}
+}
+
+// emitHTTPResponse publishes response.sent after the transport writer captured
+// a written response; cancelled/dropped exchanges write no header and emit no
+// response.sent (RS.AMG.40-41).
+func (a *httpProtocolAdapter) emitHTTPResponse(ex *exchangeContext, rec *responseRecorder, delayMs int) {
+	if ex == nil || !rec.wroteHeader || a.hooks.OnResponse == nil {
+		return
+	}
+	a.hooks.OnResponse(ex, responseObservation{
+		StatusCode: rec.statusCode,
+		Headers:    flatHeaders(rec.Header().Clone()),
+		Body:       rec.body,
+		DelayMs:    delayMs,
+	})
 }
 
 // inboundFromHTTP builds the request-populated InboundMessage for an AsyncAPI

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -48,20 +49,34 @@ func (e *exampleEngine) renderAsyncReply(mapping *RouteMapping, in InboundMessag
 	evaluator := e.newAsyncEvaluator(mapping, in)
 	key := dynamicExampleKey(mapping)
 
+	pick := asyncPickContext(mapping, in)
 	// Dynamic examples injected via the management API take priority. A WS
 	// receive connect snapshot skips conditioned reply examples while keeping
 	// the legacy unconditional override (design D2, RS.MAPI.73).
 	var dyn *dynamicExample
+	var dynKey string
 	if in.Intent == RenderIntentReceiveSnapshot {
-		dyn, _ = e.registry.selectUnconditionedDynamic(key, evaluator)
+		dyn, dynKey = e.registry.selectUnconditionedDynamic(key, evaluator)
 	} else {
-		dyn, _ = e.registry.selectDynamic(key, evaluator)
+		dyn, dynKey = e.registry.selectDynamic(key, evaluator)
 	}
 	if dyn != nil {
+		e.emitPicked(pick, cmp.Or(dyn.onceID, dynKey), dyn.once, dyn.once)
 		return e.renderDynamicAsyncReply(dyn, evaluator)
 	}
 	opID := "async:" + mapping.Protocol + ":" + mapping.Pattern
-	return e.renderMessageSpecsResult(mapping.Messages, mapping.Prefix, opID, in)
+	return e.renderMessageSpecsResult(mapping.Messages, mapping.Prefix, opID, in, mapping)
+}
+
+// asyncPickContext builds the example.picked correlation context for an
+// AsyncAPI reply/completion selection.
+func asyncPickContext(mapping *RouteMapping, in InboundMessage) pickContext {
+	return pickContext{
+		mapping:      mapping,
+		exchange:     in.Exchange,
+		connectionID: in.ConnectionID,
+		channel:      in.ConnectionChannel,
+	}
 }
 
 // renderDynamicAsyncReply renders a selected dynamic async example at match
@@ -160,11 +175,25 @@ func inboundConnectionSource(in InboundMessage) *runtime.ConnectionSource {
 
 // renderMessageSpecsResult selects and renders the first static spec example,
 // returning its reply result including match-time delay (design D5).
-func (e *exampleEngine) renderMessageSpecsResult(messages []*loader.MessageSpec, prefix, opID string, in InboundMessage) (ReplyResult, error) {
+//
+//nolint:gocyclo // static/dynamic example selection and reply render branches
+func (e *exampleEngine) renderMessageSpecsResult(messages []*loader.MessageSpec, prefix, opID string, in InboundMessage, mappings ...*RouteMapping) (ReplyResult, error) {
 	evaluator := e.newAsyncEvaluatorForPrefix(prefix, in)
+	var mapping *RouteMapping
+	if len(mappings) > 0 {
+		mapping = mappings[0]
+	}
+	pick := asyncPickContext(mapping, in)
+	if pick.channel == "" && mapping != nil && mapping.Protocol != "" {
+		pick.channel = mapping.Path
+	}
+	if mapping == nil {
+		pick.channel = cmp.Or(pick.channel, in.ResolvedPath)
+		pick.mapping = &RouteMapping{Protocol: in.Protocol, Path: cmp.Or(in.ConnectionChannel, in.ResolvedPath)}
+	}
 
 	for _, msg := range messages {
-		example, _ := e.SelectAsyncExample(msg, evaluator, opID)
+		example, _ := e.selectAsyncExampleWithPick(msg, evaluator, opID, pick)
 		if example == nil {
 			continue
 		}
@@ -240,9 +269,12 @@ func asyncRequestBody(in InboundMessage) any {
 // selectAsyncExample selects a message example using the x-mock-* semantics
 // (skip, once, params-match) shared with the OpenAPI pipeline. The branches
 // cover the selection predicates; they are inherent to the semantics.
-//
-//nolint:gocyclo // selection predicate matrix (skip/once/match)
 func (e *exampleEngine) SelectAsyncExample(message *loader.MessageSpec, evaluator runtime.Evaluator, opID string) (*MessageExampleView, string) {
+	return e.selectAsyncExampleWithPick(message, evaluator, opID, pickContext{})
+}
+
+//nolint:gocyclo // selection predicate matrix (skip/once/match)
+func (e *exampleEngine) selectAsyncExampleWithPick(message *loader.MessageSpec, evaluator runtime.Evaluator, opID string, pick pickContext) (*MessageExampleView, string) {
 	if message == nil {
 		return nil, ""
 	}
@@ -276,6 +308,7 @@ func (e *exampleEngine) SelectAsyncExample(message *loader.MessageSpec, evaluato
 		if once && !e.registry.consumeOnce(onceID) {
 			continue
 		}
+		e.emitPicked(pick, onceID, once, once)
 		return view, exampleKey
 	}
 	return nil, ""
@@ -330,8 +363,18 @@ func (e *exampleEngine) recordAsyncExchange(in InboundMessage, address string, s
 		}
 	}
 	now := time.Now()
+	recordID := fmt.Sprintf("%d", now.UnixNano())
+	var seq uint64
+	if in.Exchange != nil {
+		recordID = in.Exchange.RequestID
+		seq = in.Exchange.AcceptedSeq
+		if !in.Exchange.AcceptedAt.IsZero() {
+			now = in.Exchange.AcceptedAt
+		}
+	}
 	record := RequestRecord{
-		ID:           fmt.Sprintf("%d", now.UnixNano()),
+		ID:           recordID,
+		Seq:          seq,
 		Timestamp:    now,
 		Method:       "async",
 		Path:         address,
@@ -360,8 +403,13 @@ func (e *exampleEngine) recordOutbound(protocol, address string, payload []byte,
 		delayMs = delays[0]
 	}
 	now := time.Now()
+	var seq uint64
+	if e.seqAllocator != nil {
+		seq = e.seqAllocator()
+	}
 	e.historyStore.Add(RequestRecord{
 		ID:           fmt.Sprintf("%d", now.UnixNano()),
+		Seq:          seq,
 		Timestamp:    now,
 		Method:       "async",
 		Path:         address,

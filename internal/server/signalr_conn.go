@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,13 +23,13 @@ type asyncReplyRenderer interface {
 // runConnection drives the SignalR message loop for one connection. A read
 // deadline bounds the lifetime of silently-dead peers (pings are answered, but
 // a peer that stops sending entirely is reaped).
-func (h *signalRHub) runConnection(sc *signalRConnection) {
+func (h *signalRHub) runConnection(sc *signalRConnection) error {
 	handshaken := false
 	_ = sc.conn.SetReadDeadline(time.Now().Add(wsReadIdleBounds))
 	for {
 		messageType, payload, err := sc.conn.ReadMessage()
 		if err != nil {
-			return
+			return err
 		}
 		_ = sc.conn.SetReadDeadline(time.Now().Add(wsReadIdleBounds))
 		if messageType == websocket.PingMessage {
@@ -39,12 +40,12 @@ func (h *signalRHub) runConnection(sc *signalRConnection) {
 		if !handshaken {
 			if messageType != websocket.TextMessage {
 				h.writeHandshakeError(sc, "binary frames are not supported")
-				return
+				return nil
 			}
 			proto, version, hserr := parseSignalRHandshake(payload)
 			if hserr != nil {
 				h.writeHandshakeError(sc, hserr.Error())
-				return
+				return nil
 			}
 			_, _ = proto, version
 			sc.writer.write([]byte("{}" + string(recordSeparator)))
@@ -193,18 +194,21 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 
 	address := asyncAddressWithPrefix(h.prefix, ch.Address)
 	mapping := h.replyMapping(address, "channel:"+channelID, loader.MessageSpecsFromAsync(ch.Messages))
-	res, err := h.renderReply(mapping, h.inboundFor(sc, env, address))
+	in := h.inboundFor(sc, env, address)
+	ex := h.acceptInvocation(sc, env, address, mapping)
+	in.Exchange = ex
+	res, err := h.renderReply(mapping, in)
 	if err != nil {
-		h.writeCompletion(sc, env.InvocationID, fmt.Sprintf("failed to render channel: %v", err))
+		h.writeCompletionWithExchange(sc, env.InvocationID, fmt.Sprintf("failed to render channel: %v", err), ex)
 		return
 	}
 	if !res.Produced {
-		h.writeCompletion(sc, env.InvocationID, "channel has no message examples")
+		h.writeCompletionWithExchange(sc, env.InvocationID, "channel has no message examples", ex)
 		return
 	}
 	// Record history immediately, before any reply delay or transport write
 	// (design D8).
-	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res)
+	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res, ex)
 	if res.Drop != extensions.DropNone {
 		submitSignalRDrop(sc, res.DelayMs, res.Drop)
 		return
@@ -221,6 +225,8 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 		InvocationID: env.InvocationID,
 		Item:         json.RawMessage(res.Payload),
 	})
+	payload := append([]byte(nil), res.Payload...)
+	delayMs := res.DelayMs
 	// Register the pending stream and queue the snapshot atomically with
 	// respect to push discovery: a concurrent push either cannot see the
 	// stream yet or sees it after the snapshot is already queued on the FIFO
@@ -231,14 +237,17 @@ func (h *signalRHub) handleStreamInvocation(sc *signalRConnection, env signalREn
 		sc.streams = make(map[string]*signalRStream)
 	}
 	sc.streams[env.InvocationID] = stream
-	ok := submitWrite(sc, res.DelayMs, func() {
-		sc.writer.writeFrameAfter(func() bool {
+	ok := submitWrite(sc, delayMs, func() {
+		wrote := sc.writer.writeFrameAfter(func() bool {
 			if stream.canceled.Load() {
 				return false
 			}
 			stream.pending.Store(false)
 			return true
 		}, websocket.TextMessage, encoded)
+		if wrote {
+			h.emitResponse(ex, responseObservation{Body: payload, DelayMs: delayMs})
+		}
 	})
 	if !ok {
 		delete(sc.streams, env.InvocationID)
@@ -263,16 +272,19 @@ func (h *signalRHub) handleInvocation(sc *signalRConnection, env signalREnvelope
 		address = asyncAddressWithPrefix(h.prefix, op.Channel.Address)
 	}
 	mapping := h.replyMapping(address, "operation:"+opID, loader.MessageSpecsFromAsync(op.Messages))
-	res, err := h.renderReply(mapping, h.inboundFor(sc, env, address))
+	in := h.inboundFor(sc, env, address)
+	ex := h.acceptInvocation(sc, env, address, mapping)
+	in.Exchange = ex
+	res, err := h.renderReply(mapping, in)
 	if err != nil {
-		h.writeCompletion(sc, env.InvocationID, fmt.Sprintf("failed to render operation: %v", err))
+		h.writeCompletionWithExchange(sc, env.InvocationID, fmt.Sprintf("failed to render operation: %v", err), ex)
 		return
 	}
 	if !res.Produced {
-		h.writeCompletion(sc, env.InvocationID, "operation has no message examples")
+		h.writeCompletionWithExchange(sc, env.InvocationID, "operation has no message examples", ex)
 		return
 	}
-	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res)
+	h.recordInbound(sc, address, signalRExchangePayload(env.Arguments), res, ex)
 	if res.Drop != extensions.DropNone {
 		submitSignalRDrop(sc, res.DelayMs, res.Drop)
 		return
@@ -282,7 +294,13 @@ func (h *signalRHub) handleInvocation(sc *signalRConnection, env signalREnvelope
 		InvocationID: env.InvocationID,
 		Result:       json.RawMessage(res.Payload),
 	})
-	submitWrite(sc, res.DelayMs, func() { sc.writer.write(encoded) })
+	payload := append([]byte(nil), res.Payload...)
+	delayMs := res.DelayMs
+	submitWrite(sc, delayMs, func() {
+		if sc.writer.write(encoded) {
+			h.emitResponse(ex, responseObservation{Body: payload, DelayMs: delayMs})
+		}
+	})
 }
 
 // submitSignalRDrop queues the connection drop action on the ordered reply
@@ -310,10 +328,52 @@ func (h *signalRHub) handleCancelInvocation(sc *signalRConnection, env signalREn
 
 // writeCompletion sends a completion envelope in reply order.
 func (h *signalRHub) writeCompletion(sc *signalRConnection, invocationID, errMsg string) {
+	h.writeCompletionWithExchange(sc, invocationID, errMsg, nil)
+}
+
+// writeCompletionWithExchange sends a completion envelope and emits
+// response.sent after the actual write when an accepted exchange exists.
+func (h *signalRHub) writeCompletionWithExchange(sc *signalRConnection, invocationID, errMsg string, ex *exchangeContext) {
 	env := signalREnvelope{Type: signalRTypeCompletion, InvocationID: invocationID}
 	if errMsg != "" {
 		env.Error = errMsg
 	}
 	encoded := encodeSignalRMessage(env)
-	submitWrite(sc, 0, func() { sc.writer.write(encoded) })
+	var body []byte
+	if errMsg != "" {
+		body = []byte(errMsg)
+	}
+	submitWrite(sc, 0, func() {
+		if sc.writer.write(encoded) {
+			h.emitResponse(ex, responseObservation{Body: body})
+		}
+	})
+}
+
+// acceptInvocation publishes request.accepted for a configured SignalR
+// invocation before rendering or reply delay.
+func (h *signalRHub) acceptInvocation(sc *signalRConnection, env signalREnvelope, address string, mapping *RouteMapping) *exchangeContext {
+	if h.hooks.OnAccept == nil {
+		return nil
+	}
+	payload := signalRExchangePayload(env.Arguments)
+	return h.hooks.OnAccept(exchangeRequest{
+		Protocol:     asyncapi.ProtocolSignalR,
+		Method:       mapping.Method,
+		Path:         address,
+		ResolvedPath: sc.path,
+		Query:        url.Values(sc.query).Encode(),
+		Headers:      headersFromSliceMap(sc.headers),
+		RawBody:      payload,
+		ParsedBody:   jsonPayload(payload),
+		ConnectionID: sc.id,
+		Channel:      address,
+	})
+}
+
+// emitResponse publishes response.sent at the actual write completion.
+func (h *signalRHub) emitResponse(ex *exchangeContext, obs responseObservation) {
+	if ex != nil && h.hooks.OnResponse != nil {
+		h.hooks.OnResponse(ex, obs)
+	}
 }

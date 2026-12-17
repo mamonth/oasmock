@@ -131,7 +131,8 @@ func TestManageStream_FiltersParsed(t *testing.T) {
 	t.Parallel()
 
 	req := httptest.NewRequest(http.MethodGet, "/_mock/stream?events=orderCreated,levelUp&channels=/*,x", nil)
-	f := parseStreamFilters(req)
+	f, err := parseStreamFilters(req)
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"orderCreated", "levelUp"}, f.events)
 	assert.ElementsMatch(t, []string{"/*", "x"}, f.channels)
 }

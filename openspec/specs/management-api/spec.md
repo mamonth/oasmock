@@ -264,7 +264,7 @@ The request history item SHALL expose the parsed request body under `body` and t
 - **AND** `rawBody` is omitted
 
 ### Requirement: Request history ordering and cursor
-History results SHALL be ordered by the monotonic `seq`, and `from_seq` SHALL be an exclusive direction-aware cursor.
+History results SHALL be ordered by the monotonic `seq` sourced from the same global sequence as the live management stream and anchored to the exchange's `request.accepted` event. Because other live events share the sequence, history `seq` values SHALL be treated as sparse and opaque. `from_seq` SHALL be an exclusive direction-aware cursor.
 
 #### Scenario RS.MAPI.53: Default ordering returns newest first
 - **WHEN** `order` is omitted
@@ -277,6 +277,14 @@ History results SHALL be ordered by the monotonic `seq`, and `from_seq` SHALL be
 #### Scenario RS.MAPI.48: Cursor paging with from_seq
 - **WHEN** `from_seq` is provided
 - **THEN** `order=asc` returns records with `seq > from_seq` and `order=desc` returns records with `seq < from_seq`, without losing or duplicating records that share a millisecond timestamp
+
+#### Scenario RS.MAPI.106: History seq comes from the accepted live event
+- **WHEN** a mock request is accepted with stream sequence `N`, other stream events consume later sequence values, and the exchange later completes
+- **THEN** the stored history record has `seq: N`, and `GET /_mock/requests` orders records by these sparse accepted sequence values while `from_seq` continues to page without loss or duplication
+
+#### Scenario RS.MAPI.107: History order follows acceptance order
+- **WHEN** request A is accepted before request B but B completes before A
+- **THEN** ascending history order lists A before B because each record carries its acceptance sequence
 
 ### Requirement: Request history path filters
 History SHALL support glob and prefix path filters matching the resolved request path.
@@ -579,7 +587,7 @@ Request history SHALL remain inbound-oriented: an AsyncAPI exchange record is cr
 - **THEN** `GET /_mock/requests` already contains the inbound exchange record while the delayed reply is still pending, and after cancellation or connection close the history record is not rewritten or duplicated
 
 ### Requirement: Request history delay and dropped response
-Request history items SHALL include the effective delay in milliseconds when a delay was applied, and a dropped exchange SHALL record `responseCode: 0` because no response was written. History SHALL NOT add `durationMs`, `responseWritten`, or `drop` fields, and request-stream changes remain out of scope.
+Request history items SHALL include the effective delay in milliseconds when a delay was applied, and a dropped exchange SHALL record `responseCode: 0` because no response was written. History SHALL NOT add `durationMs`, `responseWritten`, or `drop` fields. Live request lifecycle events are emitted independently on `/_mock/stream` and do not alter history recording semantics.
 
 #### Scenario RS.MAPI.89: History records effective delay
 - **WHEN** a mocked response or push is delivered with an effective delay greater than zero
@@ -595,3 +603,10 @@ Management endpoints SHALL never inherit the server-wide `--delay` setting. Requ
 #### Scenario RS.MAPI.91: Management request not delayed by global delay
 - **WHEN** the server runs with a non-zero `--delay` and a client calls `GET /_mock/requests` or `POST /_mock/examples`
 - **THEN** the management response is returned without waiting for the global delay
+
+### Requirement: History remains independent of the live stream
+The server SHALL retain request history for `GET /_mock/requests` regardless of whether anyone is subscribed to `/_mock/stream`. Live stream filtering, missing subscribers, subscriber disconnects, or subscriber backpressure overflow SHALL NOT alter history recording, retention, or REST pagination.
+
+#### Scenario RS.MAPI.108: History works without or despite stream subscribers
+- **WHEN** mock requests are processed with no stream subscriber, with normal subscribers, and while a slow subscriber is disconnected for queue overflow
+- **THEN** `GET /_mock/requests` still returns the recorded exchanges with their history fields and sequence ordering

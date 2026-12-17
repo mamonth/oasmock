@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/mamonth/oasmock/internal/asyncapi"
 	"github.com/mamonth/oasmock/internal/extensions"
 	"github.com/mamonth/oasmock/internal/runtime"
 )
@@ -27,6 +28,59 @@ type exampleEngine struct {
 	historyStore HistoryStore
 	registry     *exampleRegistry
 	globalDelay  time.Duration
+	// onExamplePicked publishes example.picked selections (RS.AMG.42-43).
+	onExamplePicked func(examplePick)
+	// seqAllocator draws from the global live-event sequence for history
+	// records that do not originate from an accepted exchange (RS.MAPI.106).
+	seqAllocator func() uint64
+}
+
+// pickContext carries the route and correlation context of an example
+// selection so example.picked is emitted with public identity and request
+// correlation (RS.AMG.42).
+type pickContext struct {
+	mapping      *RouteMapping
+	exchange     *exchangeContext
+	connectionID string
+	channel      string
+}
+
+// emitPicked publishes one example.picked event for a selected example.
+func (e *exampleEngine) emitPicked(pick pickContext, exampleID string, once, consumed bool) {
+	if e.onExamplePicked == nil || exampleID == "" {
+		return
+	}
+	route := ""
+	channel := pick.channel
+	protocol := ""
+	if pick.mapping != nil {
+		route = cmp.Or(pick.mapping.Pattern, pick.mapping.Path)
+		if pick.mapping.Protocol != "" {
+			protocol = pick.mapping.Protocol
+			if channel == "" {
+				channel = pick.mapping.Path
+			}
+		} else {
+			protocol = asyncapi.ProtocolHTTP
+		}
+	}
+	event := examplePick{
+		ExampleID:    exampleID,
+		Route:        route,
+		Channel:      channel,
+		Protocol:     protocol,
+		Once:         once,
+		Consumed:     consumed,
+		ConnectionID: pick.connectionID,
+		Exchange:     pick.exchange,
+	}
+	if pick.exchange != nil {
+		event.RequestID = pick.exchange.RequestID
+		if event.ConnectionID == "" {
+			event.ConnectionID = pick.exchange.ConnectionID
+		}
+	}
+	e.onExamplePicked(event)
 }
 
 func newExampleEngine(config Config, deps Dependencies, registry *exampleRegistry) *exampleEngine {
@@ -146,7 +200,7 @@ func (e *exampleEngine) generateResponse(example *openapi3.Example, dynExample *
 	return
 }
 
-func (e *exampleEngine) selectExample(mediaType *openapi3.MediaType, eval runtime.Evaluator, opID string) (*openapi3.Example, string) {
+func (e *exampleEngine) selectExampleWithPick(mediaType *openapi3.MediaType, eval runtime.Evaluator, opID string, pick pickContext) (*openapi3.Example, string) {
 	if mediaType.Examples == nil {
 		return nil, ""
 	}
@@ -155,17 +209,17 @@ func (e *exampleEngine) selectExample(mediaType *openapi3.MediaType, eval runtim
 	withParamsMatch, withoutParamsMatch := e.categorizeExamples(mediaType.Examples, keys, eval, opID)
 
 	// First, try examples with params-match
-	if ex, k := e.selectFromBucket(withParamsMatch, keys, eval, opID, true); ex != nil {
+	if ex, k := e.selectFromBucket(withParamsMatch, keys, eval, opID, true, pick); ex != nil {
 		return ex, k
 	}
 	// No matched params-match examples, try those without params-match
-	return e.selectFromBucket(withoutParamsMatch, keys, eval, opID, false)
+	return e.selectFromBucket(withoutParamsMatch, keys, eval, opID, false, pick)
 }
 
 // selectFromBucket returns the first example of a bucket (in key order) that
 // passes the optional params-match evaluation, marking x-mock-once examples as
 // used. It returns nil when none matches.
-func (e *exampleEngine) selectFromBucket(bucket map[string]*openapi3.Example, keys []string, eval runtime.Evaluator, opID string, requireMatch bool) (*openapi3.Example, string) {
+func (e *exampleEngine) selectFromBucket(bucket map[string]*openapi3.Example, keys []string, eval runtime.Evaluator, opID string, requireMatch bool, pick pickContext) (*openapi3.Example, string) {
 	for _, k := range keys {
 		ex, ok := bucket[k]
 		if !ok {
@@ -184,7 +238,8 @@ func (e *exampleEngine) selectFromBucket(bucket map[string]*openapi3.Example, ke
 				continue
 			}
 		}
-		if extensions.ExtractOnce(ex) {
+		once := extensions.ExtractOnce(ex)
+		if once {
 			if !e.registry.consumeOnce(opID + ":" + k) {
 				continue
 			}
@@ -192,6 +247,7 @@ func (e *exampleEngine) selectFromBucket(bucket map[string]*openapi3.Example, ke
 				slog.Debug("Marked example as used (x-mock-once)", "example", k)
 			}
 		}
+		e.emitPicked(pick, opID+":"+k, once, once)
 		return ex, k
 	}
 	return nil, ""
@@ -329,4 +385,16 @@ func (e *exampleEngine) resolveSliceHeader(v []any, eval runtime.Evaluator) (str
 		}
 	}
 	return "", false
+}
+
+// selectDynamicExampleWithPick selects a dynamic OpenAPI example and emits
+// example.picked after the registry lock is released (RS.AMG.42, RS.AMG.43).
+func (e *exampleEngine) selectDynamicExampleWithPick(mapping *RouteMapping, eval runtime.Evaluator, pick pickContext) (*dynamicExample, string) {
+	ex, key := e.registry.selectDynamic(dynamicExampleKey(mapping), eval)
+	if ex == nil {
+		return nil, key
+	}
+	exampleID := cmp.Or(ex.onceID, key)
+	e.emitPicked(pick, exampleID, ex.once, ex.once)
+	return ex, key
 }
