@@ -279,3 +279,27 @@ func TestEvaluateParamsMatch_SchemaKeyEmbeddedTemplate(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got)
 }
+
+/*
+Scenario: Condition matching fails closed on a failing add expression
+Given an x-mock-match condition containing an add expression that fails evaluation
+When EvaluateParamsMatch runs
+Then the condition does not match and returns no error
+
+Related spec scenarios: RS.EXT.70
+*/
+func TestEvaluateParamsMatch_AddModifierFailureFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	eval := runtime.NewEvaluator()
+	eval.AddSource(runtime.SourceState, &runtime.StateSource{Data: map[string]any{"seq": 41.0}})
+
+	for _, pm := range []ParamsMatch{
+		{"{$state.missing|add:1}": "42"},
+		{"{$state.seq|add:not-a-number}": "42"},
+	} {
+		got, err := EvaluateParamsMatch(pm, eval)
+		require.NoError(t, err)
+		assert.False(t, got, "failing add expression must fail closed for %v", pm)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -625,4 +627,154 @@ func TestIntegration_ManageStream_NonUpgrade405(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, 405, resp.StatusCode)
+}
+
+const bookSnapshotOpenAPI = `openapi: 3.0.3
+info:
+  title: Book snapshot
+  version: 1.0.0
+paths:
+  /snapshot:
+    get:
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              examples:
+                snapshot:
+                  value:
+                    lastUpdateId: '{$state.depth.{$request.query.symbol}.lastUpdateId}'
+                    bids: '{$state.depth.{$request.query.symbol}.bids}'
+                    asks: '{$state.depth.{$request.query.symbol}.asks}'
+`
+
+const bookDepthAsyncAPI = `asyncapi: 3.0.0
+info:
+  title: Depth
+  version: 1.0.0
+channels:
+  depthStream:
+    address: /market/depth@100ms
+    bindings:
+      ws:
+        method: GET
+    messages:
+      diff:
+        examples:
+          - name: diff
+            x-mock-match:
+              '{$event.name}': depthDiff
+              '{$connection.query.symbol}': '{$event.symbol}'
+            payload:
+              U: '{$state.depth.{$event.symbol}.lastUpdateId|add:-1}'
+              u: '{$state.depth.{$event.symbol}.lastUpdateId|add:0}'
+              b: '{$event.bids}'
+              a: '{$event.asks}'
+operations:
+  receiveDepth:
+    action: receive
+    channel:
+      $ref: '#/channels/depthStream'
+`
+
+/*
+Scenario: Consumer snapshot and diff frames derive from one book state key
+Given a running server with a snapshot endpoint and an event-driven depth channel
+When one book state key is written and updated through values, and a depth event is fired
+Then the rendered snapshot and diff frame observe the updated state, with U/u derived via add:-1 and add:0, and only the matching symbol connection receives the diff
+
+Related spec scenarios: RS.MAPI.94, RS.MAPI.99, RS.MAPI.100, RS.EXT.63, RS.EXT.64
+*/
+func TestIntegration_BookSnapshotAndDiffAddModifier(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	snapshotPath := filepath.Join(dir, "snapshot.yaml")
+	depthPath := filepath.Join(dir, "depth.yaml")
+	require.NoError(t, os.WriteFile(snapshotPath, []byte(bookSnapshotOpenAPI), 0o644))
+	require.NoError(t, os.WriteFile(depthPath, []byte(bookDepthAsyncAPI), 0o644))
+
+	cmd, _, port := clihelper.Cmd(t).
+		SetSchema(snapshotPath, "").
+		SetSchema(depthPath, "").
+		Run()
+	defer clihelper.StopServer(t, cmd)
+	if !clihelper.WaitForServer(t, port, 2*time.Second) {
+		t.Fatal("server did not start within timeout")
+	}
+	base := fmt.Sprintf("http://localhost:%d", port)
+	stateURL := base + "/_mock/state/"
+
+	postState := func(body string) {
+		t.Helper()
+		resp, err := http.Post(stateURL, "application/json", strings.NewReader(body))
+		require.NoError(t, err, "failed to POST state")
+		defer resp.Body.Close() //nolint:errcheck
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	getSnapshot := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(base + "/snapshot?symbol=TONUSDT")
+		require.NoError(t, err, "failed to GET snapshot")
+		defer resp.Body.Close() //nolint:errcheck
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var snap map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&snap))
+		return snap
+	}
+
+	postState(`{"values":{"depth.TONUSDT":{"value":{"lastUpdateId":1000,"bids":[["99","10"]],"asks":[["101","3"]]}}}}`)
+	snap := getSnapshot()
+	assert.Equal(t, 1000.0, snap["lastUpdateId"])
+	assert.Equal(t, []any{[]any{"99", "10"}}, snap["bids"])
+
+	conn := wsConnect(t, port, "/market/depth@100ms?symbol=TONUSDT")
+	defer conn.Close() //nolint:errcheck
+	other := wsConnect(t, port, "/market/depth@100ms?symbol=OTHERUSDT")
+	defer other.Close() //nolint:errcheck
+
+	// Update the single book state key to the next lastUpdateId.
+	postState(`{"values":{"depth.TONUSDT":{"value":{"lastUpdateId":1001,"bids":[["99","8"]],"asks":[]}}}}`)
+	snap = getSnapshot()
+	assert.Equal(t, 1001.0, snap["lastUpdateId"])
+	assert.Equal(t, []any{[]any{"99", "8"}}, snap["bids"])
+
+	resp, err := http.Post(base+"/_mock/events", "application/json",
+		strings.NewReader(`{"name":"depthDiff","payload":{"symbol":"TONUSDT","bids":[["99","8"]],"asks":[]}}`))
+	require.NoError(t, err, "failed to fire depth event")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck
+
+	var frame map[string]any
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, raw, rerr := conn.ReadMessage()
+		if rerr != nil {
+			break
+		}
+		var candidate map[string]any
+		if json.Unmarshal(raw, &candidate) == nil {
+			if _, ok := candidate["u"]; ok {
+				frame = candidate
+				break
+			}
+		}
+	}
+	require.NotNil(t, frame, "expected a depth diff frame")
+	assert.Equal(t, 1000.0, frame["U"], "U derived with add:-1")
+	assert.Equal(t, 1001.0, frame["u"], "u derived with add:0")
+	assert.Equal(t, []any{[]any{"99", "8"}}, frame["b"])
+	assert.Equal(t, []any{}, frame["a"])
+
+	_ = other.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, raw, rerr := other.ReadMessage()
+	require.Error(t, rerr, "wrong-symbol consumer must not receive the diff; got %s", string(raw))
 }

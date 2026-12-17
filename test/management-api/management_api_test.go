@@ -512,10 +512,10 @@ func TestManagementAPITTLDebugLog(t *testing.T) {
 /*
 Scenario: Managing state through the management API
 Given a running server
-When a fresh store is listed, then state is written, read, listed and cleared through /_mock/state, and an oversized write is attempted
-Then the fresh store has no namespaces, the nested value round-trips, the namespace and all-state views reflect it, clearing empties it, and the oversized write is rejected with 413 without mutating state
+When a fresh store is listed, then state is written with values, templates and operators, read, listed, partially applied, validated, cleared, and an oversized write is attempted
+Then the fresh store has no namespaces, values round-trip, templates use the pre-apply snapshot, operators and null semantics apply, invalid requests mutate nothing, conflicting targets apply partially, clearing empties it, and the oversized write is rejected with 413
 
-Related spec scenarios: RS.MAPI.56, RS.MAPI.57, RS.MAPI.58, RS.MAPI.59, RS.MAPI.60, RS.MAPI.61, RS.MAPI.62
+Related spec scenarios: RS.MAPI.56, RS.MAPI.57, RS.MAPI.58, RS.MAPI.59, RS.MAPI.60, RS.MAPI.61, RS.MAPI.62, RS.MAPI.93, RS.MAPI.94, RS.MAPI.95, RS.MAPI.96, RS.MAPI.97, RS.MAPI.99, RS.MAPI.100, RS.MAPI.101, RS.MAPI.103, RS.MAPI.104, RS.MAPI.105
 */
 func TestManagementAPIState(t *testing.T) {
 	if testing.Short() {
@@ -531,6 +531,19 @@ func TestManagementAPIState(t *testing.T) {
 	}
 	base := fmt.Sprintf("http://localhost:%d/_mock/state", port)
 
+	getNamespace := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(base + "/")
+		require.NoError(t, err, "failed to GET namespace state")
+		defer resp.Body.Close() //nolint:errcheck
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		return body.Data
+	}
+
 	// A fresh store exposes no namespaces: the "" key is not invented.
 	freshResp, freshErr := http.Get(base)
 	require.NoError(t, freshErr, "failed to GET all state on a fresh store")
@@ -542,66 +555,120 @@ func TestManagementAPIState(t *testing.T) {
 	require.NoError(t, json.NewDecoder(freshResp.Body).Decode(&freshBody))
 	assert.Empty(t, freshBody.Data, "fresh store has no namespaces")
 
-	// Write to the empty namespace (trailing slash).
-	resp, err := http.Post(base+"/", "application/json",
-		strings.NewReader(`{"key":"orders.account-1","value":[{"id":1},{"id":2}]}`))
+	// Write through the exact /_mock/state alias (no trailing slash) with
+	// multiple plain values, an explicit value wrapper, and an increment.
+	resp, err := http.Post(base, "application/json", strings.NewReader(`{"values":{
+		"orders.account-1":[{"id":1},{"id":2}],
+		"depth.TONUSDT":{"value":{"lastUpdateId":1000,"bids":[],"asks":[]}},
+		"depth.counter":{"increment":1},
+		"symbol":"TONUSDT",
+		"deleteMe":{"value":1},
+		"partial.bad":5
+	}}`))
 	require.NoError(t, err, "failed to POST state")
 	defer resp.Body.Close() //nolint:errcheck
 	require.Equal(t, http.StatusOK, resp.StatusCode, "expected POST status 200")
 
-	// Read the namespace back.
-	resp, err = http.Get(base + "/")
-	require.NoError(t, err, "failed to GET namespace state")
-	defer resp.Body.Close() //nolint:errcheck
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var nsBody struct {
-		Data map[string]any `json:"data"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&nsBody))
-	orders, ok := nsBody.Data["orders"].(map[string]any)
+	data := getNamespace()
+	orders, ok := data["orders"].(map[string]any)
 	require.True(t, ok, "orders must be a nested object")
 	arr, ok := orders["account-1"].([]any)
 	require.True(t, ok, "orders.account-1 must be an array")
 	assert.Len(t, arr, 2, "expected the stored array")
+	depth, ok := data["depth"].(map[string]any)
+	require.True(t, ok)
+	tonusdt, ok := depth["TONUSDT"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, 1000.0, tonusdt["lastUpdateId"])
+	assert.Equal(t, 1.0, depth["counter"])
+	assert.Equal(t, "TONUSDT", data["symbol"])
+	assert.Equal(t, 1.0, data["deleteMe"])
+	assert.Equal(t, 5.0, data["partial"].(map[string]any)["bad"])
+
+	// Second write via the trailing-slash empty namespace: templates in keys
+	// and values, increment, append, merge, and plain-null deletion. Templates
+	// resolve against the pre-apply snapshot (derived=1000 before increment).
+	resp, err = http.Post(base+"/", "application/json", strings.NewReader(`{"values":{
+		"depth.{$state.symbol}.lastUpdateId":{"increment":1},
+		"depth.derived":"{$state.depth.TONUSDT.lastUpdateId}",
+		"orders.extra":{"append":[{"id":3}]},
+		"depth.meta":{"merge":{"asks":[["101","3"]]}},
+		"deleteMe":null
+	}}`))
+	require.NoError(t, err, "failed to POST templated state")
+	require.Equal(t, http.StatusOK, resp.StatusCode, "expected POST status 200")
+
+	data = getNamespace()
+	depth, ok = data["depth"].(map[string]any)
+	require.True(t, ok)
+	tonusdt, ok = depth["TONUSDT"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, 1001.0, tonusdt["lastUpdateId"], "templated dynamic key increment")
+	assert.Equal(t, 1000.0, depth["derived"], "template resolves pre-apply snapshot")
+	orders, ok = data["orders"].(map[string]any)
+	require.True(t, ok)
+	extra, ok := orders["extra"].([]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{map[string]any{"id": 3.0}}, extra)
+	meta, ok := depth["meta"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, []any{[]any{"101", "3"}}, meta["asks"])
+	assert.NotContains(t, data, "deleteMe", "plain null deletes the key")
+
+	// Legacy single-key body is rejected and cannot mutate state.
+	resp, err = http.Post(base+"/", "application/json",
+		strings.NewReader(`{"key":"legacy","value":1}`))
+	require.NoError(t, err, "failed to POST legacy state body")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.NotContains(t, getNamespace(), "legacy")
+
+	// Malformed operator payload rejects the whole request without mutation.
+	resp, err = http.Post(base+"/", "application/json",
+		strings.NewReader(`{"values":{"good":1,"bad":{"append":"not-array"}}}`))
+	require.NoError(t, err, "failed to POST malformed operator state")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	data = getNamespace()
+	assert.NotContains(t, data, "good", "no key is mutated on validation failure")
+	assert.NotContains(t, data, "bad")
+
+	// Runtime target-type conflict applies partially: the conflicting key is
+	// skipped while the other key is applied.
+	resp, err = http.Post(base+"/", "application/json",
+		strings.NewReader(`{"values":{"partial.good":1,"partial.bad":{"append":[1]}}}`))
+	require.NoError(t, err, "failed to POST partial state")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	data = getNamespace()
+	partial, ok := data["partial"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, 1.0, partial["good"])
+	assert.Equal(t, 5.0, partial["bad"], "conflicting append target is skipped")
 
 	// List all state includes the empty namespace under the "" key.
 	resp, err = http.Get(base)
 	require.NoError(t, err, "failed to GET all state")
-	defer resp.Body.Close() //nolint:errcheck
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var allBody struct {
 		Data map[string]map[string]any `json:"data"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&allBody))
+	resp.Body.Close() //nolint:errcheck
 	assert.Contains(t, allBody.Data, "", "empty prefix serialized under the empty key")
 
 	// An oversized write is rejected with 413 and does not mutate state.
-	oversized := fmt.Sprintf(`{"key":"big","value":"%s"}`, strings.Repeat("a", (1<<20)+100))
+	oversized := fmt.Sprintf(`{"values":{"big":"%s"}}`, strings.Repeat("a", (1<<20)+100))
 	resp, err = http.Post(base+"/", "application/json", strings.NewReader(oversized))
 	require.NoError(t, err, "failed to POST oversized state")
-	defer resp.Body.Close() //nolint:errcheck
-	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, "expected 413")
-
-	resp, err = http.Get(base + "/")
-	require.NoError(t, err, "failed to GET state after oversized write")
-	defer resp.Body.Close() //nolint:errcheck
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&nsBody))
-	assert.NotContains(t, nsBody.Data, "big", "oversized write must not mutate state")
+	require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, "expected 413")
+	resp.Body.Close() //nolint:errcheck
+	assert.NotContains(t, getNamespace(), "big", "oversized write must not mutate state")
 
 	// Clear the empty namespace.
 	delReq, err := http.NewRequest(http.MethodDelete, base+"/", nil)
 	require.NoError(t, err)
 	delResp, err := http.DefaultClient.Do(delReq)
 	require.NoError(t, err, "failed to DELETE namespace state")
-	defer delResp.Body.Close() //nolint:errcheck
 	require.Equal(t, http.StatusOK, delResp.StatusCode)
+	delResp.Body.Close() //nolint:errcheck
 
-	resp, err = http.Get(base + "/")
-	require.NoError(t, err, "failed to GET state after clear")
-	defer resp.Body.Close() //nolint:errcheck
-	var cleared struct {
-		Data map[string]any `json:"data"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cleared))
-	assert.Empty(t, cleared.Data, "namespace cleared")
+	assert.Empty(t, getNamespace(), "namespace cleared")
 }
