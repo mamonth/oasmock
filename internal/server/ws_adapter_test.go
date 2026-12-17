@@ -620,12 +620,19 @@ func TestWSKeepalive_ManagementStreamUnaffected(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	resp.Body.Close() //nolint:errcheck
 
-	select {
-	case env := <-envelopes:
-		assert.Equal(t, "event", env.Type)
-		require.NotNil(t, env.Event)
-		assert.Equal(t, "streamAlive", env.Event.Name)
-	case <-time.After(2 * time.Second):
-		t.Fatal("management stream did not remain active after the raw ws idle window")
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case env := <-envelopes:
+			if env.Type == "subscribed" {
+				continue
+			}
+			assert.Equal(t, "event", env.Type)
+			require.NotNil(t, env.Event)
+			assert.Equal(t, "streamAlive", env.Event.Name)
+			return
+		case <-deadline:
+			t.Fatal("management stream did not remain active after the raw ws idle window")
+		}
 	}
 }

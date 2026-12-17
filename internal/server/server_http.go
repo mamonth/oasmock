@@ -259,7 +259,8 @@ func (s *Server) selectAndGenerateResponse(r *http.Request, mapping *RouteMappin
 		return responseResult{}, err
 	}
 	opID := mapping.Prefix + ":" + mapping.Method + ":" + mapping.Pattern
-	example, dynExample, err := s.selectOpenAPIExample(mapping, evaluator, opID, mediaTypeObj)
+	pick := pickContext{mapping: mapping, exchange: exchangeContextFromHTTP(r)}
+	example, dynExample, err := s.selectOpenAPIExample(mapping, evaluator, opID, mediaTypeObj, pick)
 	if err != nil {
 		return responseResult{}, err
 	}
@@ -298,14 +299,14 @@ func (s *Server) resolveResponseMediaType(response *openapi3.Response) (string, 
 	return s.selectMediaType(response)
 }
 
-func (s *Server) selectOpenAPIExample(mapping *RouteMapping, evaluator runtime.Evaluator, opID string, mediaTypeObj *openapi3.MediaType) (*openapi3.Example, *dynamicExample, error) {
-	if dynExample, _ := s.selectDynamicExample(mapping, evaluator); dynExample != nil {
+func (s *Server) selectOpenAPIExample(mapping *RouteMapping, evaluator runtime.Evaluator, opID string, mediaTypeObj *openapi3.MediaType, pick pickContext) (*openapi3.Example, *dynamicExample, error) {
+	if dynExample, _ := s.engine.selectDynamicExampleWithPick(mapping, evaluator, pick); dynExample != nil {
 		return nil, dynExample, nil
 	}
 	if mediaTypeObj == nil {
 		return nil, nil, errNotImplemented
 	}
-	example, _ := s.selectExample(mediaTypeObj, evaluator, opID)
+	example, _ := s.engine.selectExampleWithPick(mediaTypeObj, evaluator, opID, pick)
 	if example == nil {
 		return nil, nil, errNotImplemented
 	}
@@ -385,7 +386,16 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 		}
 
 		cell := &requestBodyCell{}
-		r = r.WithContext(withRequestBodyCell(r.Context(), cell))
+		ex := s.acceptExchange(exchangeRequest{
+			Protocol:     asyncapi.ProtocolHTTP,
+			Method:       r.Method,
+			Path:         r.URL.Path,
+			ResolvedPath: r.URL.Path,
+			Query:        r.URL.RawQuery,
+			Headers:      r.Header.Clone(),
+			RawBody:      requestBody,
+		})
+		r = r.WithContext(withExchangeContext(withRequestBodyCell(r.Context(), cell), ex))
 
 		// Create response recorder
 		recorder := &responseRecorder{
@@ -396,9 +406,11 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(recorder, r)
 		duration := time.Since(start)
 
-		// Build request record
+		// Build request record. The history sequence is anchored to the
+		// accepted live event sequence (RS.MAPI.106, RS.MAPI.107).
 		record := RequestRecord{
-			ID:           strconv.FormatUint(s.nextRequestID.Add(1), 10),
+			ID:           ex.RequestID,
+			Seq:          ex.AcceptedSeq,
 			Timestamp:    start,
 			Method:       r.Method,
 			Path:         r.URL.Path,
@@ -419,6 +431,15 @@ func (s *Server) requestHistoryMiddleware(next http.Handler) http.Handler {
 		}
 
 		s.historyStore.Add(record)
+		if recorder.wroteHeader && cell.drop == extensions.DropNone {
+			s.emitResponseSent(ex, responseObservation{
+				StatusCode: recorder.statusCode,
+				Headers:    flatHeaders(recorder.Header().Clone()),
+				Body:       recorder.body,
+				DelayMs:    cell.delayMs,
+				Duration:   duration,
+			})
+		}
 	})
 }
 

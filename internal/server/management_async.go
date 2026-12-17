@@ -277,6 +277,9 @@ func (s *Server) disconnectWS(w *wsWriter, req disconnectRequest) {
 	}
 	if req.Abrupt {
 		// Abrupt drop: abort without a close frame (RS.AMG.17).
+		if req.Reason != "" {
+			w.setCloseInfo(0, req.Reason)
+		}
 		w.abort()
 		return
 	}
@@ -284,5 +287,7 @@ func (s *Server) disconnectWS(w *wsWriter, req disconnectRequest) {
 	if req.Code != 0 {
 		code = req.Code
 	}
+	w.setCloseInfo(code, req.Reason)
 	w.writeClose(code, req.Reason)
+	w.close()
 }

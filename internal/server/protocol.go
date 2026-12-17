@@ -50,6 +50,9 @@ type InboundMessage struct {
 	ConnectionQuery   map[string][]string
 	ConnectionHeaders map[string][]string
 	ConnectionPath    string
+	// Exchange is the server-captured lifecycle context for this inbound
+	// exchange (requestId, acceptedSeq, request filter view).
+	Exchange *exchangeContext
 }
 
 // ReplyResult is the outcome of rendering an AsyncAPI inbound message through

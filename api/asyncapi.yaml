@@ -3,36 +3,63 @@ info:
   title: OASMock control AsyncAPI
   description: |
     Asynchronous surface of the OASMock control plane. The management WebSocket
-    stream (GET /_mock/stream) is the general cross-cutting control channel for
-    mock-runner test harnesses: it pushes runtime notifications (fired events,
-    message pushes, consumer lifecycle and schedule start/stop) as JSON
-    envelopes. V1 is notifications-only — filters are set at connect time via
-    the events and channels query parameters and the server pushes envelopes;
-    the client does not send commands on this channel.
-    Planned (P2): a future `request` envelope streaming completed
-    request-history records to subscribers (the stream analogue of
-    GET /_mock/requests), plus the SDK `on('request')` helper. Its payload
-    shape is not part of this version and will be defined in a follow-up
-    contract revision.
+    stream (GET /_mock/stream) is the general cross-cutting live control channel
+    for mock-runner test harnesses. After upgrade the server sends a subscribed
+    control frame as the first frame, then pushes live JSON envelopes carrying a
+    single global monotonically increasing seq. A new subscriber receives only
+    events occurring after subscription; there is no replay. The client does not
+    send commands on this channel.
   version: 0.1.0
 defaultContentType: application/json
 channels:
   stream:
     address: /_mock/stream
-    title: Management notification stream
+    title: Management live event stream
     description: |
       A single consumer connects at upgrade time (WebSocket). The server pushes
-      zero or more JSON envelopes; each envelope's type discriminates its
-      payload. An omitted filter parameter matches everything; '*' is a glob.
+      the subscribed control frame first, then zero or more JSON domain
+      envelopes; each envelope's type discriminates its payload and carries a
+      global seq. An omitted filter parameter matches everything; '*' is a glob.
+      Values within one plural filter are ORed and different filters are ANDed;
+      comma-separated values and repeated query keys are accepted. Request
+      filters also gate response.sent and request-correlated example.picked via
+      the captured exchange context; response_codes gates only response.sent.
+      Inbound lifecycle events exclude outbound server push deliveries (pushes
+      emit only push envelopes and never request.accepted).
+      Only protocols (http, ws, signalr) and integer response_codes are
+      validated at upgrade; other filter values are matched literally.
+      Invalid filter values are rejected with HTTP 400 before upgrade, while
+      non-upgrade requests receive HTTP 405. Slow subscribers have a bounded
+      queue and are closed with WebSocket close code 1013 on overflow.
     parameters:
       events:
         description: Comma-separated event-name globs to subscribe to (omit for all)
       channels:
         description: Comma-separated channel-address globs to subscribe to (omit for all)
+      types:
+        description: Comma-separated canonical event-name globs (type.action or type; omit for all)
+      methods:
+        description: Comma-separated request methods to match
+      paths:
+        description: Comma-separated exact paths/resolved paths to match
+      path_globs:
+        description: Comma-separated resolved-path globs to match ('*' wildcard)
+      path_prefixes:
+        description: Comma-separated resolved-path prefixes to match
+      protocols:
+        description: Comma-separated protocols (http, ws, signalr) to match; validated at upgrade
+      response_codes:
+        description: Comma-separated response status codes (gates response.sent only); validated at upgrade
+      'body.<field>':
+        description: Body field equality filter (repeatable; comma-separated values ORed)
+      'query.<field>':
+        description: Query field equality filter (repeatable; comma-separated values ORed)
     bindings:
       ws:
         method: GET
     messages:
+      SubscribedControl:
+        $ref: '#/components/messages/SubscribedControl'
       EventNotification:
         $ref: '#/components/messages/EventNotification'
       PushNotification:
@@ -41,18 +68,34 @@ channels:
         $ref: '#/components/messages/ConsumerNotification'
       ScheduleNotification:
         $ref: '#/components/messages/ScheduleNotification'
+      RequestNotification:
+        $ref: '#/components/messages/RequestNotification'
+      ResponseNotification:
+        $ref: '#/components/messages/ResponseNotification'
+      ExampleNotification:
+        $ref: '#/components/messages/ExampleNotification'
 operations:
   receiveNotifications:
     action: receive
     channel:
       $ref: '#/channels/stream'
     messages:
+      - $ref: '#/channels/stream/messages/SubscribedControl'
       - $ref: '#/channels/stream/messages/EventNotification'
       - $ref: '#/channels/stream/messages/PushNotification'
       - $ref: '#/channels/stream/messages/ConsumerNotification'
       - $ref: '#/channels/stream/messages/ScheduleNotification'
+      - $ref: '#/channels/stream/messages/RequestNotification'
+      - $ref: '#/channels/stream/messages/ResponseNotification'
+      - $ref: '#/channels/stream/messages/ExampleNotification'
 components:
   messages:
+    SubscribedControl:
+      name: subscribed
+      summary: Control frame acknowledging a subscription; always first, carries no seq
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SubscribedEnvelope'
     EventNotification:
       name: event
       summary: Event notification — fired when a named event fires (spec-triggered or via POST /_mock/events)
@@ -77,7 +120,36 @@ components:
       contentType: application/json
       payload:
         $ref: '#/components/schemas/ScheduleEnvelope'
+    RequestNotification:
+      name: request
+      summary: Live request accepted notification — emitted before response delay or handler completion
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/RequestEnvelope'
+    ResponseNotification:
+      name: response
+      summary: Live response sent notification — emitted when a response/reply/ack/error is written to the transport
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseEnvelope'
+    ExampleNotification:
+      name: example
+      summary: Live example picked notification — emitted for every selected static or dynamic example
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ExampleEnvelope'
   schemas:
+    SubscribedEnvelope:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          const: subscribed
+        ts:
+          type: integer
+          format: int64
     EventEnvelope:
       type: object
       required:
@@ -89,6 +161,10 @@ components:
         ts:
           type: integer
           format: int64
+        seq:
+          type: integer
+          format: int64
+          description: Global monotonically increasing domain event sequence
         event:
           $ref: '#/components/schemas/EventEnvelopeBody'
     EventEnvelopeBody:
@@ -118,6 +194,9 @@ components:
         ts:
           type: integer
           format: int64
+        seq:
+          type: integer
+          format: int64
         push:
           $ref: '#/components/schemas/PushEnvelopeBody'
     PushEnvelopeBody:
@@ -144,6 +223,9 @@ components:
         ts:
           type: integer
           format: int64
+        seq:
+          type: integer
+          format: int64
         consumer:
           $ref: '#/components/schemas/ConsumerEnvelopeBody'
     ConsumerEnvelopeBody:
@@ -160,12 +242,33 @@ components:
           type: string
           enum: [ws, signalr]
           description: Consumer transport (ws for raw WebSocket, signalr for SignalR)
+        path:
+          type: string
+          description: Concrete connection/upgrade path
+        query:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
         streams:
           type: array
           items:
             type: object
             additionalProperties: true
-          description: Open SignalR streams for the connection
+          description: Open streams for the connection
+        closeCode:
+          type: integer
+          description: Observed close code when known
+        closeReason:
+          type: string
+          description: Observed close reason when known
     ScheduleEnvelope:
       type: object
       required:
@@ -175,6 +278,9 @@ components:
           type: string
           const: schedule
         ts:
+          type: integer
+          format: int64
+        seq:
           type: integer
           format: int64
         schedule:
@@ -192,3 +298,135 @@ components:
         interval:
           type: integer
           description: Delivery interval in milliseconds
+    RequestEnvelope:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          const: request
+        ts:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        request:
+          $ref: '#/components/schemas/RequestEnvelopeBody'
+    RequestEnvelopeBody:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [accepted]
+        requestId:
+          type: string
+          description: Unique exchange identifier shared by later lifecycle envelopes and history
+        connectionId:
+          type: string
+          description: Connection identifier for connection-bound transports
+        protocol:
+          type: string
+          enum: [http, ws, signalr]
+        method:
+          type: string
+        path:
+          type: string
+        resolvedPath:
+          type: string
+        query:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          description: Parsed request body where present
+        rawBody:
+          type: string
+          description: Raw request body where present
+    ResponseEnvelope:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          const: response
+        ts:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        response:
+          $ref: '#/components/schemas/ResponseEnvelopeBody'
+    ResponseEnvelopeBody:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [sent]
+        requestId:
+          type: string
+        statusCode:
+          type: integer
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          description: Parsed response body where present
+        rawBody:
+          type: string
+        durationMs:
+          type: integer
+          format: int64
+        delayMs:
+          type: integer
+    ExampleEnvelope:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          const: example
+        ts:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        example:
+          $ref: '#/components/schemas/ExampleEnvelopeBody'
+    ExampleEnvelopeBody:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [picked]
+        exampleId:
+          type: string
+          description: Stable public example identifier
+        route:
+          type: string
+          description: Route pattern or operation identity
+        channel:
+          type: string
+          description: Channel address for AsyncAPI examples
+        protocol:
+          type: string
+          enum: [http, ws, signalr]
+        once:
+          type: boolean
+        consumed:
+          type: boolean
+          description: True only for the winning one-shot consumption
+        requestId:
+          type: string
+          description: Correlating exchange request id when a request context exists
+        connectionId:
+          type: string
+          description: Correlating connection id when applicable

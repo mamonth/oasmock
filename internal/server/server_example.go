@@ -13,7 +13,7 @@ import (
 func (s *Server) sweepExpiredExamples() { s.registry.sweepExpired() }
 
 func (s *Server) selectDynamicExample(mapping *RouteMapping, eval runtime.Evaluator) (*dynamicExample, string) {
-	return s.registry.selectDynamic(dynamicExampleKey(mapping), eval)
+	return s.engine.selectDynamicExampleWithPick(mapping, eval, pickContext{mapping: mapping})
 }
 
 func (s *Server) selectResponse(mapping *RouteMapping, eval runtime.Evaluator) (string, *openapi3.Response) {
@@ -26,10 +26,6 @@ func (s *Server) selectMediaType(response *openapi3.Response) (string, *openapi3
 
 func (s *Server) generateResponse(example *openapi3.Example, dynExample *dynamicExample, eval runtime.Evaluator, currentStatusCode string) (body []byte, headers map[string]string, statusCode string, err error) {
 	return s.engine.generateResponse(example, dynExample, eval, currentStatusCode)
-}
-
-func (s *Server) selectExample(mediaType *openapi3.MediaType, eval runtime.Evaluator, opID string) (*openapi3.Example, string) {
-	return s.engine.selectExample(mediaType, eval, opID)
 }
 
 func (s *Server) applyExtensions(example *openapi3.Example, eval runtime.Evaluator, prefix string) {

@@ -65,7 +65,7 @@ func (h *signalRHub) setExchangeRecorder(record exchangeRecorder) {
 
 // recordInbound records a successful inbound SignalR exchange. It is a no-op
 // when no recorder is installed.
-func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payload []byte, res ReplyResult) {
+func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payload []byte, res ReplyResult, ex *exchangeContext) {
 	if h.record == nil {
 		return
 	}
@@ -87,6 +87,7 @@ func (h *signalRHub) recordInbound(sc *signalRConnection, address string, payloa
 		ConnectionID: sc.id,
 		Protocol:     asyncapi.ProtocolSignalR,
 		ResolvedPath: sc.path,
+		Exchange:     ex,
 	}, address, status, body, exchangeMeta{Delay: res.DelayMs, Drop: res.Drop})
 }
 
@@ -301,7 +302,11 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 		h.hooks.Connect(channel, connID, info)
 	}
 
+	var readErr error
 	defer func() {
+		// Capture the consumer's open streams and metadata before unregistering
+		// so the disconnected envelope carries full identity (RS.AMG.44-45).
+		info.Streams = h.snapshotStreams(sc)
 		// The connection's open streams are discarded with the connection
 		// object: unregistering makes them undiscoverable (openStreamsForChannel
 		// iterates the registry), so no separate stream cleanup is needed.
@@ -309,11 +314,11 @@ func (h *signalRHub) serveUpgrade(w http.ResponseWriter, r *http.Request) {
 		h.conns.unregister(connID)
 		wr.close()
 		if h.hooks.OnDisconnect != nil {
-			h.hooks.OnDisconnect(channel, connID)
+			h.hooks.OnDisconnect(channel, connID, info, closeInfoFromReadError(readErr, wr))
 		}
 	}()
 
-	h.runConnection(sc)
+	readErr = h.runConnection(sc)
 }
 
 // shutdown cancels pending delayed reply writes on every live hub connection.
@@ -352,4 +357,26 @@ func (s *Server) registerSignalRHubs(r interface {
 		r.Post(hub.negotiatePath(), hub.negotiate)
 		r.Get(hub.upgradePath(), hub.serveUpgrade)
 	}
+}
+
+// snapshotStreams captures a connection's non-pending open streams for
+// consumer lifecycle metadata before it is unregistered (RS.AMG.44-45).
+func (h *signalRHub) snapshotStreams(sc *signalRConnection) []map[string]string {
+	if sc == nil {
+		return nil
+	}
+	h.conns.mu.Lock()
+	defer h.conns.mu.Unlock()
+	var out []map[string]string
+	for invocationID, st := range sc.streams {
+		if st.pending.Load() {
+			continue
+		}
+		out = append(out, map[string]string{
+			"connectionId": sc.id,
+			"invocationId": invocationID,
+			"streamId":     st.channelID,
+		})
+	}
+	return out
 }
