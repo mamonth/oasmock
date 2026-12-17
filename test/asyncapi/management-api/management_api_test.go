@@ -39,6 +39,19 @@ func wsConnect(t *testing.T, port int, path string) *websocket.Conn {
 	return conn
 }
 
+func wsConnectStreamAck(t *testing.T, port int, path string) *websocket.Conn {
+	t.Helper()
+	conn := wsConnect(t, port, path)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	_, raw, err := conn.ReadMessage()
+	require.NoError(t, err, "expected subscribed control frame")
+	var env map[string]any
+	require.NoError(t, json.Unmarshal(raw, &env))
+	require.Equal(t, "subscribed", env["type"])
+	require.NoError(t, conn.SetReadDeadline(time.Time{}))
+	return conn
+}
+
 // streamCollector collects envelopes read from a _mock/stream connection so
 // tests can assert on them asynchronously as the server pushes them.
 type streamCollector struct {
@@ -82,17 +95,61 @@ func (c *streamCollector) find(match func(map[string]any) bool) (map[string]any,
 	return nil, false
 }
 
+const maxSnapshotEnvelopes = 12
+
+func envelopeSummary(env map[string]any) string {
+	typ, _ := env["type"].(string)
+	if typ == "" {
+		typ = "<unknown>"
+	}
+	var b strings.Builder
+	b.WriteString(typ)
+	if seq, ok := env["seq"]; ok {
+		fmt.Fprintf(&b, " seq=%v", seq)
+	}
+	sub, _ := env[typ].(map[string]any)
+	for _, key := range []string{"action", "name", "channel", "exampleId"} {
+		if value, ok := sub[key]; ok && fmt.Sprint(value) != "" {
+			fmt.Fprintf(&b, " %s=%v", key, value)
+		}
+	}
+	return b.String()
+}
+
+func (c *streamCollector) snapshot() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.envs) == 0 {
+		return "0 collected: []"
+	}
+	start := 0
+	if len(c.envs) > maxSnapshotEnvelopes {
+		start = len(c.envs) - maxSnapshotEnvelopes
+	}
+	parts := make([]string, 0, len(c.envs)-start+1)
+	if start > 0 {
+		parts = append(parts, fmt.Sprintf("... %d earlier", start))
+	}
+	for _, env := range c.envs[start:] {
+		parts = append(parts, envelopeSummary(env))
+	}
+	return fmt.Sprintf("%d collected: [%s]", len(c.envs), strings.Join(parts, "; "))
+}
+
 // waitForEnv polls until an envelope matching the predicate arrives or the
 // test times out.
 func waitForEnv(t *testing.T, c *streamCollector, what string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
-	var got map[string]any
-	require.Eventuallyf(t, func() bool {
-		env, ok := c.find(match)
-		got = env
-		return ok
-	}, 3*time.Second, 50*time.Millisecond, "timed out waiting for envelope: %s", what)
-	return got
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if env, ok := c.find(match); ok {
+			return env
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out waiting for envelope: %s (%s)", what, c.snapshot())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // waitQuietEnv asserts no matching envelope arrives within a window.
@@ -477,12 +534,12 @@ func TestIntegration_ManageStream_Envelopes(t *testing.T) {
 	port, stop := startManagementServer(t)
 	defer stop()
 
-	filtered := wsConnect(t, port, "/_mock/stream?events=levelUp&channels=/alerts")
+	filtered := wsConnectStreamAck(t, port, "/_mock/stream?events=levelUp&channels=/alerts")
 	defer filtered.Close() //nolint:errcheck
 	fCol := collectStream(filtered)
 
 	// An omitted filter matches everything (RS.AMG.23).
-	all := wsConnect(t, port, "/_mock/stream")
+	all := wsConnectStreamAck(t, port, "/_mock/stream")
 	defer all.Close() //nolint:errcheck
 	allCol := collectStream(all)
 
@@ -508,8 +565,10 @@ func TestIntegration_ManageStream_Envelopes(t *testing.T) {
 	// filter but reaches the unfiltered subscriber (RS.AMG.23).
 	conn := wsConnect(t, port, "/alerts")
 	defer conn.Close() //nolint:errcheck
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, _ = conn.ReadMessage() // connect built-in welcome
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, welcome, err := conn.ReadMessage()
+	require.NoError(t, err, "expected connect welcome")
+	assert.Contains(t, string(welcome), `"msg":"welcome"`)
 
 	waitForEnv(t, fCol, "consumer connected", func(env map[string]any) bool {
 		sub := envOfType(env, "consumer")
